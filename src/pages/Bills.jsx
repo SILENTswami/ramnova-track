@@ -12,8 +12,8 @@ export function Bills() {
   const pick = { all: () => true, review: (b) => b.review > 0, none: (b) => b.none > 0 };
   const cols = [
     { key: 'bill_date', label: 'Date', render: (r) => date(r.bill_date) }, { key: 'bill_no', label: 'Bill', render: (r) => <Link to={`/bills/${r.id}`}>{r.bill_no}</Link> },
-    { key: 'shop', label: 'Shop', render: (r) => <>{r.shop}{r.area && <small>{r.area}</small>}</> }, { key: 'doctors', label: 'Credited to', hide: true, render: (r) => r.doctors || '–' },
-    { key: 'state', label: 'Doctors', nosort: true, render: (r) => (r.review ? <span className="chip warn">{r.review} to decide</span> : r.none ? <span className="chip">{r.none} of {r.lines} without</span> : <span className="chip good">All credited</span>) },
+    { key: 'shop', label: 'Shop', render: (r) => <>{r.shop}{r.area && <small>{r.area}</small>}</> }, { key: 'doctors', label: 'Prescribed by', hide: true, render: (r) => r.doctors || '–' },
+    { key: 'state', label: 'Doctors', nosort: true, render: (r) => (r.review ? <span className="chip warn">{r.review} to decide</span> : r.none ? <span className="chip">{r.none} of {r.lines} without</span> : <span className="chip good">All traced</span>) },
     { key: 'total', label: 'Amount', num: true, render: (r) => rupees(r.total) },
   ];
   return <Page title="Bills" actions={<><Button icon="download" onClick={() => download(`/excel/data/bills${period}`)}>Download Excel</Button><Link className="btn" to="/import?kind=bills">Import Excel</Link><Link className="btn primary" to="/bills/new"><Icon name="plus" size={16} />New bill</Link></>}>
@@ -34,10 +34,10 @@ export function BillPage() {
   };
   return <Wait state={state}>{(b) => <Page title={`Bill ${b.bill_no}`} back={['/bills', 'Bills']} sub={<><Link to={`/shops/${b.shop_id}`}>{b.shop}</Link>{b.area && ` · ${b.area}`} · {date(b.bill_date)}{b.filename && ` · imported from ${b.filename}`}</>}
     actions={<><Button kind="ghost" icon="trash" aria-label="Delete bill" onClick={() => remove(b)} /><Link className="btn" to={`/bills/${b.id}/edit`}>Edit bill</Link></>}>
-    <Figures items={[['Amount', paise(b.total)], ['Medicines', number(b.lines.length)], ['Credited', number(b.lines.filter((l) => l.status === 'matched').length), 'lines with a doctor']]} />
+    <Figures items={[['Amount', paise(b.total)], ['Medicines', number(b.lines.length)], ['Traced', number(b.lines.filter((l) => l.status === 'matched').length), 'lines with a doctor']]} />
     <Section title="Medicines and doctors">
       <div className="scroll"><table>
-        <thead><tr><th>Medicine</th><th className="num">Qty</th><th className="num hide">Rate</th><th className="num">Amount</th><th>Doctor</th><th><span className="sr">Change</span></th></tr></thead>
+        <thead><tr><th>Medicine</th><th className="num">Qty</th><th className="num hide">Rate</th><th className="num">Amount</th><th>Prescribed by</th><th><span className="sr">Change</span></th></tr></thead>
         <tbody>{b.lines.map((l) => <tr key={l.id}>
           <td><Link to={`/medicines/${l.medicine_id}`}>{l.medicine}</Link><small>{[l.batch && `Batch ${l.batch}`, l.expiry && `Exp ${l.expiry}`, l.free && `${number(l.free)} free`, l.discount_pct && `${l.discount_pct}% off`, `GST ${l.gst_pct}%`].filter(Boolean).join(' · ')}</small></td>
           <td className="num">{number(l.qty)}</td><td className="num hide">{paise(l.rate)}</td><td className="num">{paise(l.amount)}</td>
@@ -78,7 +78,7 @@ export function Settle({ line, onClose }) {
   return <Modal title={line.medicine} onClose={onClose} footer={<>
     {line.locked ? <Button onClick={() => settle('reset')} busy={busy}>Match automatically again</Button> : null}
     <Button onClick={() => settle('counter')} busy={busy}>Counter sale, no doctor</Button>
-    <Button kind="primary" busy={busy} disabled={shares.some((s) => !s.doctor_id) || (split && sum !== line.qty)} onClick={credit}>Credit</Button></>}>
+    <Button kind="primary" busy={busy} disabled={shares.some((s) => !s.doctor_id) || (split && sum !== line.qty)} onClick={credit}>Save</Button></>}>
     <p className="sub" style={{ marginBottom: 14 }}>{number(line.qty)} units, {paise(line.amount)}. {line.status === 'review' ? 'More than one doctor has this medicine at this shop.' : REASONS[line.reason] ?? ''}</p>
     {fits.length > 1 && !split && <div className="who" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>{fits.map((c) => <button type="button" key={c.id} className="pill" aria-pressed={shares[0].doctor_id === c.id} onClick={() => setShare(0, { doctor_id: c.id })}>{c.name}</button>)}</div>}
     {opts.data && shares.map((s, i) => <div key={i} className="split-row">
@@ -91,7 +91,7 @@ export function Settle({ line, onClose }) {
       {split && <button type="button" className="link" onClick={() => setShares([...shares, { doctor_id: '', qty: '' }])}>Add a doctor</button>}
       {split && <span className={sum === line.qty ? 'sub' : ''} style={sum !== line.qty ? { color: 'var(--red)' } : null}>{number(sum)} of {number(line.qty)} given</span>}
     </div>
-    {!split && <label className="check" style={{ marginTop: 16 }}><input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} /><span>Always credit this medicine at this shop to this doctor<small>Assigns the medicine and links the shop if needed, and settles earlier and future bills the same way. Lines you chose by hand stay as they are.</small></span></label>}
+    {!split && <label className="check" style={{ marginTop: 16 }}><input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} /><span>Always this doctor for this medicine at this shop<small>Assigns the medicine and links the shop if needed, and settles earlier and future bills the same way. Lines you chose by hand stay as they are.</small></span></label>}
   </Modal>;
 }
 

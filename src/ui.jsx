@@ -82,7 +82,7 @@ export function Wait({ state, children }) {
   if (state.error) return <Empty title="This didn’t load">{state.error}</Empty>;
   return <p className="loading">Loading…</p>;
 }
-const STATUS = { matched: ['Credited', 'good'], review: ['Needs decision', 'warn'], none: ['No doctor', 'plain'], counter: ['Counter sale', 'plain'] };
+const STATUS = { matched: ['Traced', 'good'], review: ['Needs decision', 'warn'], none: ['No doctor', 'plain'], counter: ['Counter sale', 'plain'] };
 export const Status = ({ status }) => <span className={`chip ${STATUS[status][1]}`}>{STATUS[status][0]}</span>;
 export const REASONS = {
   several_doctors: 'More than one doctor has this medicine at this shop', medicine_not_assigned: 'Medicine isn’t assigned to any doctor', shop_not_linked: 'Shop isn’t linked to any doctor', no_doctor_in_common: 'No single doctor has both this medicine and this shop',

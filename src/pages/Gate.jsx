@@ -6,7 +6,7 @@ import { Button, Field, Icon, Input, useAction } from '../ui.jsx';
 const STEPS = [
   ['assign', 'Assign', 'Give each doctor the medicines they will write, and the shops their patients buy from.'],
   ['bill', 'Bill', 'Enter or import each shop’s bill, as it already comes out of your billing software.'],
-  ['doctor', 'Trace', 'Every medicine on the bill is credited to the doctor it belongs to, by itself.'],
+  ['doctor', 'Trace', 'Every medicine on the bill is traced to the doctor who prescribed it, by itself.'],
 ];
 
 export default function Gate({ firstRun, needsCode, demoAvailable, onIn }) {

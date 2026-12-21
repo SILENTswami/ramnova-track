@@ -37,9 +37,10 @@ function Body({ d, label }) {
         {parts.map((p) => p.value > 0 && <i key={p.key} style={{ flex: p.value, background: p.color }}>{share(p.value) >= 8 ? `${share(p.value)}%` : ''}</i>)}
       </div>
       <ul className="trail-key">
-        <li style={{ borderColor: parts[0].color }}><span>Credited to doctors</span><strong>{rupees(parts[0].value)}</strong><small>{number(s.matched?.n ?? 0)} bill lines</small></li>
+        <li style={{ borderColor: 'var(--ink)' }}><span>Total sales</span><strong>{rupees(total)}</strong><small>{count(d.bills.n, 'bill')}, {number((s.matched?.n ?? 0) + (s.review?.n ?? 0) + (s.none?.n ?? 0) + (s.counter?.n ?? 0))} medicine lines</small></li>
+        <li style={{ borderColor: parts[0].color }}><span>Traced to doctors</span><strong>{rupees(parts[0].value)}</strong><small>{share(parts[0].value)}% of sales · {number(s.matched?.n ?? 0)} lines</small></li>
         <li style={{ borderColor: parts[1].color }}><span>Needs your decision</span><strong>{rupees(parts[1].value)}</strong><small>{s.review?.n ? <Link to="/decide">{number(s.review.n)} lines where two doctors fit</Link> : 'Nothing waiting'}</small></li>
-        <li style={{ borderColor: parts[2].color }}><span>No doctor</span><strong>{rupees(parts[2].value)}</strong><small>{s.none?.n ? <Link to="/decide?tab=none">{number(s.none.n)} lines, see why</Link> : 'Every line has a doctor'}{s.counter?.n ? ` · ${number(s.counter.n)} counter sales` : ''}</small></li>
+        <li style={{ borderColor: parts[2].color }}><span>No doctor yet</span><strong>{rupees(parts[2].value)}</strong><small>{s.none?.n ? <Link to="/decide?tab=none">{number(s.none.n)} lines, see why</Link> : 'Every line has a doctor'}{s.counter?.n ? ` · ${number(s.counter.n)} counter sales` : ''}</small></li>
       </ul>
     </>}
     <div className="two">
@@ -51,7 +52,7 @@ function Body({ d, label }) {
         {d.idle.length ? <ul className="plain-list">{d.idle.map((r, i) => <li key={i}><span><Link to={`/doctors/${r.id}`}>{r.name}</Link><small>{r.medicine}</small></span>{r.target_qty ? <small>Target {number(r.target_qty)} a month</small> : null}</li>)}</ul>
           : <Empty title={d.counts.assignments ? 'Every assigned medicine is selling' : 'No medicines assigned yet'} action={!d.counts.assignments && <Link className="btn" to="/assign">Assign medicines</Link>} />}
       </Section>
-      <Section title="Best-selling medicines" actions={<Link to="/reports/medicines">All medicines</Link>}>{d.medicines.length ? <Ranked rows={d.medicines} to="/medicines" /> : <Empty title="No credited sales yet" />}</Section>
+      <Section title="Best-selling medicines" actions={<Link to="/reports/medicines">All medicines</Link>}>{d.medicines.length ? <Ranked rows={d.medicines} to="/medicines" /> : <Empty title="No sales traced to doctors yet" />}</Section>
     </div>
     <Section title="Latest bills" actions={<div className="actions"><Link className="btn" to="/import">Import Excel</Link><Link className="btn primary" to="/bills/new">New bill</Link></div>}>
       <ul className="plain-list">{d.recent.map((b) => <li key={b.id}><span><Link to={`/bills/${b.id}`}>{b.shop}</Link><small>Bill {b.bill_no} · {date(b.bill_date)}{b.review ? ` · ${b.review} to decide` : ''}</small></span><span>{rupees(b.total)}</span></li>)}</ul>

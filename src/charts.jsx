@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { month, rupees, short } from './format.js';
 
-export const SERIES = [{ key: 'matched', label: 'Credited to doctors', color: 'var(--blue)' }, { key: 'review', label: 'Needs your decision', color: 'var(--amber)' }, { key: 'other', label: 'No doctor', color: 'var(--gray)' }];
+export const SERIES = [{ key: 'matched', label: 'Traced to doctors', color: 'var(--blue)' }, { key: 'review', label: 'Needs your decision', color: 'var(--amber)' }, { key: 'other', label: 'No doctor', color: 'var(--gray)' }];
 
 function niceMax(v) {
   if (v <= 0) return 100;

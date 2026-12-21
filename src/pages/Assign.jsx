@@ -8,7 +8,7 @@ export default function Assign() {
   const { id } = useParams();
   const go = useNavigate();
   const options = useApi('/options');
-  return <Page title="Assign medicines" sub="Choose a doctor, tick the medicines they will prescribe and the shops their patients buy from. Bills for those medicines at those shops are credited to them.">
+  return <Page title="Assign medicines" sub="Choose a doctor, tick the medicines they will prescribe and the shops their patients buy from. Bills for those medicines at those shops are traced to them.">
     <Wait state={options}>{(o) => <>
       <div className="form" style={{ maxWidth: 520 }}><Field label="Doctor"><Picker options={o.doctors} value={id} onPick={(d) => go(`/assign/${d}`)} placeholder="Type the doctor’s name" /></Field></div>
       {!o.doctors.length && <Empty title="Add a doctor first" action={<Link className="btn primary" to="/doctors">Add doctors</Link>} />}
@@ -67,7 +67,7 @@ function Links({ d, options }) {
     <div className="savebar">
       <div>{dirty ? <b>{removed ? `${count(removed, 'item')} taken off.` : 'Changes not saved yet.'}</b> : <span className="sub">{count(meds.size, 'medicine')} and {count(shops.size, 'shop')} assigned.</span>}
         {removed > 0 && <div style={{ display: 'grid', gap: 4, marginTop: 6 }}>
-          <label className="check"><input type="radio" name="how" checked={!erase} onChange={() => setErase(false)} /><span>Stop from today. Bills before today stay credited to {d.doctor.name}.</span></label>
+          <label className="check"><input type="radio" name="how" checked={!erase} onChange={() => setErase(false)} /><span>Stop from today. Bills before today stay with {d.doctor.name}.</span></label>
           <label className="check"><input type="radio" name="how" checked={erase} onChange={() => setErase(true)} /><span>Remove completely, as if never assigned. Use this for mistakes.</span></label>
         </div>}
       </div>

@@ -95,7 +95,7 @@ export function Reps() {
   const state = useApi(`/reps${usePeriod()}`);
   const [editor, edit] = useEditor('reps');
   const cols = [{ key: 'name', label: 'Rep', render: name('/reps', (r) => r.area) }, { key: 'phone', label: 'Phone', hide: true }, { key: 'doctors', label: 'Doctors', num: true }, { key: 'amount', label: 'Sales of their doctors', num: true, render: (r) => rupees(r.amount) }, { key: 'incentive', label: 'Incentive', num: true, render: (r) => rupees(r.incentive) }];
-  return <Page title="Reps" sub="Each doctor can have one rep. A rep’s sales are the sales credited to their doctors." actions={<Button kind="primary" icon="plus" onClick={() => edit('new')}>Add rep</Button>}>
+  return <Page title="Reps" sub="Each doctor can have one rep. A rep’s sales are the sales traced to their doctors." actions={<Button kind="primary" icon="plus" onClick={() => edit('new')}>Add rep</Button>}>
     <Wait state={state}>{(rows) => <Table rows={rows} columns={cols} rowClass={off} empty={<Empty title="No reps yet">Reps are optional. Add them if you want sales and incentives by rep.</Empty>} />}</Wait>
     {editor}
   </Page>;
@@ -126,9 +126,9 @@ function DoctorBody({ d }) {
   const maxQty = Math.max(...d.cells.map((c) => c.qty), 1);
   const rowsSorted = medIds.map((m) => ({ m, qty: d.cells.filter((c) => c.medicine_id === m).reduce((t, c) => t + c.qty, 0), amount: d.cells.filter((c) => c.medicine_id === m).reduce((t, c) => t + c.amount, 0), a: active.find((x) => x.medicine_id === m) })).sort((a, b) => b.amount - a.amount);
   return <>
-    <Figures items={[['Sales', rupees(total.amount), period.label], ['Quantity', number(total.qty), 'units credited'], ['Assigned', `${active.length} · ${d.shops.filter((s) => !s.end_date).length}`, 'medicines · shops'], d.waiting?.n ? ['Waiting for you', rupees(d.waiting.amount), <Link key="w" to="/decide">{count(d.waiting.n, 'line')} could be theirs</Link>, 'amber'] : null]} />
-    <Section title="Where their medicines sell" note="Quantity credited to this doctor, for each medicine at each shop. A dot means no sale in this period.">
-      {!medIds.length || !shopIds.length ? <Empty title={!active.length ? 'No medicines assigned yet' : 'No shops linked yet'} action={<Link className="btn primary" to={`/assign/${d.doctor.id}`}>Assign medicines and shops</Link>}>Sales are only credited when a doctor has both the medicine and the shop.</Empty>
+    <Figures items={[['Sales', rupees(total.amount), period.label], ['Quantity', number(total.qty), 'units'], ['Assigned', `${active.length} · ${d.shops.filter((s) => !s.end_date).length}`, 'medicines · shops'], d.waiting?.n ? ['Waiting for you', rupees(d.waiting.amount), <Link key="w" to="/decide">{count(d.waiting.n, 'line')} could be theirs</Link>, 'amber'] : null]} />
+    <Section title="Where their medicines sell" note="Quantity traced to this doctor, for each medicine at each shop. A dot means no sale in this period.">
+      {!medIds.length || !shopIds.length ? <Empty title={!active.length ? 'No medicines assigned yet' : 'No shops linked yet'} action={<Link className="btn primary" to={`/assign/${d.doctor.id}`}>Assign medicines and shops</Link>}>Sales are only traced to a doctor who has both the medicine and the shop.</Empty>
         : <div className="scroll"><table className="matrix">
           <thead><tr><th>Medicine</th>{shopIds.map((s) => <th key={s} className="num"><Link to={`/shops/${s}`}>{shopName(s)}</Link></th>)}<th className="sum">Total</th></tr></thead>
           <tbody>{rowsSorted.map(({ m, qty, amount, a }) => {
@@ -139,13 +139,13 @@ function DoctorBody({ d }) {
           })}</tbody>
         </table></div>}
     </Section>
-    {d.months.length > 1 && <Section title="Month by month"><Columns rows={d.months} series={[{ key: 'amount', label: 'Sales', color: 'var(--blue)' }]} label="Sales credited each month" /></Section>}
-    <Section title="Bill lines credited to them" note={d.lines.length === 200 ? 'The latest 200. The Reports page has all of them.' : null}>
+    {d.months.length > 1 && <Section title="Month by month"><Columns rows={d.months} series={[{ key: 'amount', label: 'Sales', color: 'var(--blue)' }]} label="Sales traced to this doctor each month" /></Section>}
+    <Section title="Bill lines traced to this doctor" note={d.lines.length === 200 ? 'The latest 200. The Reports page has all of them.' : null}>
       <Table rows={d.lines} rowKey={(r) => r.id} columns={[
         { key: 'bill_date', label: 'Date', render: (r) => date(r.bill_date) }, { key: 'shop', label: 'Shop', render: (r) => <><Link to={`/bills/${r.bill_id}`}>{r.shop}</Link><small>Bill {r.bill_no}</small></> },
         { key: 'medicine', label: 'Medicine' }, { key: 'qty', label: 'Qty', num: true, render: (r) => (r.qty === r.line_qty ? number(r.qty) : `${number(r.qty)} of ${number(r.line_qty)}`) },
         { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }, { key: 'source', label: 'How', hide: true, render: (r) => ({ auto: 'Matched', rule: 'Your rule', bill: 'On the bill', manual: 'Chosen by you' })[r.source] },
-      ]} empty={<Empty title="Nothing credited in this period" />} />
+      ]} empty={<Empty title="Nothing traced to this doctor in this period" />} />
     </Section>
   </>;
 }
@@ -161,9 +161,9 @@ export function ShopPage() {
     <Figures items={[['Billed', rupees(d.bills.reduce((t, b) => t + b.total, 0)), count(d.bills.length, 'bill')], ['Received', rupees(d.payments.reduce((t, p) => t + (p.direction === 'in' ? p.amount : -p.amount), 0)), 'in this period'], ['Owes today', rupees(d.shop.outstanding), 'all bills less all payments', d.shop.outstanding > 0 ? 'red' : '']]} />
     <div className="two">
       <Section title="Doctors linked to this shop">{d.doctors.length ? <Table rows={d.doctors} columns={[{ key: 'name', label: 'Doctor', render: (r) => <><Link to={`/doctors/${r.id}`}>{r.name}</Link>{r.end_date && <small>Stopped {date(r.end_date)}</small>}</> }, { key: 'qty', label: 'Qty', num: true, render: (r) => number(r.qty) }, { key: 'amount', label: 'Sales', num: true, render: (r) => rupees(r.amount) }]} /> : <Empty title="No doctors linked">Link this shop to doctors on the Assign page.</Empty>}</Section>
-      <Section title="Medicines bought">{<Table rows={d.medicines} columns={[{ key: 'name', label: 'Medicine', render: (r) => <Link to={`/medicines/${r.id}`}>{r.name}</Link> }, { key: 'qty', label: 'Qty', num: true, render: (r) => <>{number(r.qty)}{r.credited < r.qty && <small>{number(r.credited)} credited</small>}</> }, { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }]} empty={<Empty title="No bills in this period" />} />}</Section>
+      <Section title="Medicines bought">{<Table rows={d.medicines} columns={[{ key: 'name', label: 'Medicine', render: (r) => <Link to={`/medicines/${r.id}`}>{r.name}</Link> }, { key: 'qty', label: 'Qty', num: true, render: (r) => <>{number(r.qty)}{r.credited < r.qty && <small>{number(r.credited)} traced</small>}</> }, { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }]} empty={<Empty title="No bills in this period" />} />}</Section>
     </div>
-    <Section title="Bills"><Table rows={d.bills} columns={[{ key: 'bill_date', label: 'Date', render: (r) => date(r.bill_date) }, { key: 'bill_no', label: 'Bill', render: (r) => <Link to={`/bills/${r.id}`}>{r.bill_no}</Link> }, { key: 'lines', label: 'Lines', num: true }, { key: 'state', label: 'Doctors', nosort: true, render: (r) => (r.review ? <span className="chip warn">{r.review} to decide</span> : r.none ? <span className="chip">{r.none} without doctor</span> : <span className="chip good">All credited</span>) }, { key: 'total', label: 'Amount', num: true, render: (r) => rupees(r.total) }]} empty={<Empty title="No bills in this period" />} /></Section>
+    <Section title="Bills"><Table rows={d.bills} columns={[{ key: 'bill_date', label: 'Date', render: (r) => date(r.bill_date) }, { key: 'bill_no', label: 'Bill', render: (r) => <Link to={`/bills/${r.id}`}>{r.bill_no}</Link> }, { key: 'lines', label: 'Lines', num: true }, { key: 'state', label: 'Doctors', nosort: true, render: (r) => (r.review ? <span className="chip warn">{r.review} to decide</span> : r.none ? <span className="chip">{r.none} without doctor</span> : <span className="chip good">All traced</span>) }, { key: 'total', label: 'Amount', num: true, render: (r) => rupees(r.total) }]} empty={<Empty title="No bills in this period" />} /></Section>
     {editor}
   </Page>}</Wait>;
 }
@@ -174,10 +174,10 @@ export function MedicinePage() {
   const go = useNavigate();
   return <Wait state={state}>{(d) => { const m = d.medicine; return <Page title={m.name} back={['/medicines', 'Medicines']} sub={[m.company, m.category, m.mrp != null && `MRP ${paise(m.mrp)}`, m.rate != null && `Rate ${paise(m.rate)}`, `GST ${m.gst_pct}%`, !m.active && 'Inactive'].filter(Boolean).join(' · ')}
     actions={<><Button onClick={() => edit(m)}>Edit details</Button><Button kind="ghost" icon="trash" aria-label="Delete medicine" onClick={() => remove('medicines', m, () => go('/medicines'))} /></>}>
-    <Figures items={[['Billed', rupees(d.totals.amount), `${number(d.totals.qty)} units, ${number(d.totals.free)} free`], ['Credited to doctors', rupees(d.totals.credited), d.totals.amount ? `${percent((d.totals.credited / d.totals.amount) * 100)} of what was billed` : null], margin(m) != null ? ['Your margin', percent(margin(m)), 'rate less cost'] : null]} />
+    <Figures items={[['Billed', rupees(d.totals.amount), `${number(d.totals.qty)} units, ${number(d.totals.free)} free`], ['Traced to doctors', rupees(d.totals.credited), d.totals.amount ? `${percent((d.totals.credited / d.totals.amount) * 100)} of what was billed` : null], margin(m) != null ? ['Your margin', percent(margin(m)), 'rate less cost'] : null]} />
     <div className="two">
       <Section title="Doctors it is assigned to">{d.doctors.length ? <Table rows={d.doctors} columns={[{ key: 'name', label: 'Doctor', render: (r) => <><Link to={`/doctors/${r.id}`}>{r.name}</Link>{r.end_date && <small>Stopped {date(r.end_date)}</small>}</> }, { key: 'target_qty', label: 'Target / month', num: true, hide: true, render: (r) => number(r.target_qty) }, { key: 'qty', label: 'Qty', num: true, render: (r) => number(r.qty) }, { key: 'amount', label: 'Sales', num: true, render: (r) => rupees(r.amount) }]} /> : <Empty title="Not assigned to any doctor" action={<Link className="btn" to="/assign">Assign it</Link>} />}</Section>
-      <Section title="Shops that bought it"><Table rows={d.shops} columns={[{ key: 'name', label: 'Shop', render: (r) => <Link to={`/shops/${r.id}`}>{r.name}</Link> }, { key: 'qty', label: 'Qty', num: true, render: (r) => <>{number(r.qty)}{r.credited < r.qty && <small>{number(r.credited)} credited</small>}</> }, { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }]} empty={<Empty title="No bills in this period" />} /></Section>
+      <Section title="Shops that bought it"><Table rows={d.shops} columns={[{ key: 'name', label: 'Shop', render: (r) => <Link to={`/shops/${r.id}`}>{r.name}</Link> }, { key: 'qty', label: 'Qty', num: true, render: (r) => <>{number(r.qty)}{r.credited < r.qty && <small>{number(r.credited)} traced</small>}</> }, { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }]} empty={<Empty title="No bills in this period" />} /></Section>
     </div>
     {editor}
   </Page>; }}</Wait>;

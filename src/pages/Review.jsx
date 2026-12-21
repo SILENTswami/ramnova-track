@@ -13,7 +13,7 @@ export default function Review() {
   const other = useApi(`/review${usePeriod(`&status=${tab === 'none' ? 'review' : 'none'}`)}`);
   const opts = useApi('/options');
   const counts = { [tab]: state.data?.total, [tab === 'none' ? 'review' : 'none']: other.data?.total };
-  return <Page title="Needs decision" sub="Bill lines that couldn’t be credited to exactly one doctor. Lines with the same medicine at the same shop are grouped, so one answer settles them all.">
+  return <Page title="Needs decision" sub="Bill lines that couldn’t be traced to exactly one doctor. Lines with the same medicine at the same shop are grouped, so one answer settles them all.">
     <div className="tabs" role="tablist">
       {[['review', 'Two or more doctors fit'], ['none', 'No doctor found']].map(([k, label]) => <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setParams(k === 'none' ? { tab: 'none' } : {})}>{label}{counts[k] ? ` · ${number(counts[k].lines)}` : ''}</button>)}
     </div>
@@ -36,7 +36,7 @@ function Group({ g, tab, doctors, q }) {
   const chosen = doctors.find((d) => d.id === who) ?? near.find((d) => d.id === who);
   const loadLines = async () => (await get(`/review/lines${q}&medicine=${g.medicine_id}&shop=${g.shop_id}`)).filter((l) => l.status === tab && l.reason === g.reason);
   const always = () => run(() => post('/review/always', { medicine_id: g.medicine_id, shop_id: g.shop_id, doctor_id: who, since: g.first_date }), (r) => `Done. ${chosen.name} now gets ${g.medicine} at ${g.shop}. ${count(r.changed, 'line')} updated.`);
-  const only = () => run(async () => { const ids = (await loadLines()).map((l) => l.id); await post('/lines/settle', { line_ids: ids, action: 'credit', shares: [{ doctor_id: who }] }); }, `Credited to ${chosen?.name}.`);
+  const only = () => run(async () => { const ids = (await loadLines()).map((l) => l.id); await post('/lines/settle', { line_ids: ids, action: 'credit', shares: [{ doctor_id: who }] }); }, `Saved: ${chosen?.name} prescribed these.`);
   const counter = async () => {
     if (!(await ask({ title: 'Mark as counter sales?', body: `${count(g.lines, 'line')} of ${g.medicine} at ${g.shop} will be kept out of every doctor’s sales. You can change any of them later from its bill.`, action: 'Mark as counter sales' }))) return;
     run(async () => { const ids = (await loadLines()).map((l) => l.id); await post('/lines/settle', { line_ids: ids, action: 'counter' }); }, 'Marked as counter sales.');

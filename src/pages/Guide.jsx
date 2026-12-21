@@ -18,11 +18,11 @@ export default function Guide() {
       <ol className="flow">
         <li><span><Icon name="assign" /></span><b>Assign</b><p>Give each doctor the medicines he prescribes, and the shops his patients buy from.</p></li>
         <li><span><Icon name="bill" /></span><b>Bill</b><p>Import the monthly sales sheet from the billing software, or type a bill in.</p></li>
-        <li><span><Icon name="doctor" /></span><b>Trace</b><p>Every medicine on every bill is credited to its doctor by itself.</p></li>
+        <li><span><Icon name="doctor" /></span><b>Trace</b><p>Every medicine on every bill is traced to the doctor who prescribed it, by itself.</p></li>
       </ol>
       <p><b>The rule:</b> a bill line goes to the doctor who has <b>that medicine</b> assigned <b>and</b> is linked to <b>that shop</b>, on the bill’s date.</p>
       <ul>
-        <li>Exactly one doctor fits: he gets the credit automatically.</li>
+        <li>Exactly one doctor fits: it goes to him automatically.</li>
         <li>Two or more fit: the line waits on <Link to="/decide">Needs decision</Link>. Answer once with <b>Always</b> and it is remembered.</li>
         <li>Nobody fits: it shows under <Link to="/decide?tab=none">No doctor found</Link>, with the reason.</li>
         <li>The sheet names the doctor (a Doctor or Prescriber column): that doctor gets it. <code>OTC</code> means a counter sale.</li>
@@ -59,7 +59,7 @@ export default function Guide() {
       <h3>Removing or stopping</h3>
       <ul>
         <li>Deleting a row in Excel does <b>not</b> delete anything. Remove things in the app.</li>
-        <li><b>Take a medicine or shop off a doctor:</b> Assign medicines → untick → Save. Choose <b>Stop from today</b> (earlier bills keep their credit) or <b>Remove completely</b> (for mistakes).</li>
+        <li><b>Take a medicine or shop off a doctor:</b> Assign medicines → untick → Save. Choose <b>Stop from today</b> (earlier bills stay with him) or <b>Remove completely</b> (for mistakes).</li>
         <li><b>A doctor who stopped:</b> edit him and untick Active. His links stop from today; past sales stay.</li>
         <li>Anything with sales recorded can’t be deleted, only made inactive, so past reports stay correct.</li>
       </ul>

@@ -58,26 +58,26 @@ export const REPORTS = {
     },
   },
   medicines: {
-    title: 'Medicine-wise sales', about: 'Everything billed, and how much of it is credited to doctors.',
-    columns: [t('name', 'Medicine', 'text', 'medicines'), t('company', 'Company'), t('bills', 'Bills', 'number'), t('qty', 'Qty', 'number'), t('free', 'Free', 'number'), t('amount', 'Amount', 'money'), t('credited', 'Credited to doctors', 'money')],
+    title: 'Medicine-wise sales', about: 'Everything billed, and how much of it is traced to doctors.',
+    columns: [t('name', 'Medicine', 'text', 'medicines'), t('company', 'Company'), t('bills', 'Bills', 'number'), t('qty', 'Qty', 'number'), t('free', 'Free', 'number'), t('amount', 'Amount', 'money'), t('credited', 'Traced to doctors', 'money')],
     run: (db, p) => db.all(`SELECT m.id, m.name, m.company, COUNT(DISTINCT b.id) bills, SUM(l.qty) qty, SUM(l.free) free, SUM(l.amount) amount, SUM(CASE WHEN l.status='matched' THEN l.amount ELSE 0 END) credited
       FROM ${LINES} JOIN medicines m ON m.id=l.medicine_id WHERE 1=1${p.sql} GROUP BY m.id ORDER BY amount DESC`, p.args),
   },
   shops: {
     title: 'Shop-wise sales', about: 'What each shop was billed, and what it still owes as of today.',
-    columns: [t('name', 'Shop', 'text', 'shops'), t('area', 'Area'), t('bills', 'Bills', 'number'), t('amount', 'Billed', 'money'), t('credited', 'Credited to doctors', 'money'), t('outstanding', 'Owes today', 'money')],
+    columns: [t('name', 'Shop', 'text', 'shops'), t('area', 'Area'), t('bills', 'Bills', 'number'), t('amount', 'Billed', 'money'), t('credited', 'Traced to doctors', 'money'), t('outstanding', 'Owes today', 'money')],
     run: (db, p) => db.all(`SELECT s.id, s.name, s.area, COUNT(DISTINCT b.id) bills, SUM(l.amount) amount, SUM(CASE WHEN l.status='matched' THEN l.amount ELSE 0 END) credited, ${OUTSTANDING} outstanding
       FROM ${LINES} JOIN shops s ON s.id=b.shop_id WHERE 1=1${p.sql} GROUP BY s.id ORDER BY amount DESC`, p.args),
   },
   reps: {
-    title: 'Rep-wise sales', about: 'Sales credited to each rep’s doctors, with the incentive set on each medicine.',
+    title: 'Rep-wise sales', about: 'Sales traced to each rep’s doctors, with the incentive set on each medicine.',
     columns: [t('name', 'Rep', 'text', 'reps'), t('doctors', 'Doctors with sales', 'number'), t('qty', 'Qty', 'number'), t('amount', 'Amount', 'money'), t('incentive', 'Incentive', 'money')],
     run: (db, p) => db.all(`SELECT r.id, r.name, COUNT(DISTINCT d.id) doctors, SUM(c.qty) qty, SUM(c.amount) amount, SUM(c.amount*m.rep_pct/100) incentive
       FROM ${CREDITS} JOIN doctors d ON d.id=c.doctor_id JOIN reps r ON r.id=d.rep_id JOIN medicines m ON m.id=l.medicine_id WHERE 1=1${p.sql} GROUP BY r.id ORDER BY amount DESC`, p.args),
   },
   areas: {
     title: 'Area-wise sales', about: 'Grouped by the area written on each shop.',
-    columns: [t('name', 'Area'), t('shops', 'Shops billed', 'number'), t('bills', 'Bills', 'number'), t('amount', 'Billed', 'money'), t('credited', 'Credited to doctors', 'money')],
+    columns: [t('name', 'Area'), t('shops', 'Shops billed', 'number'), t('bills', 'Bills', 'number'), t('amount', 'Billed', 'money'), t('credited', 'Traced to doctors', 'money')],
     run: (db, p) => db.all(`SELECT COALESCE(NULLIF(TRIM(s.area),''),'No area') name, COUNT(DISTINCT s.id) shops, COUNT(DISTINCT b.id) bills, SUM(l.amount) amount, SUM(CASE WHEN l.status='matched' THEN l.amount ELSE 0 END) credited
       FROM ${LINES} JOIN shops s ON s.id=b.shop_id WHERE 1=1${p.sql} GROUP BY UPPER(COALESCE(NULLIF(TRIM(s.area),''),'No area')) ORDER BY amount DESC`, p.args),
   },
@@ -88,7 +88,7 @@ export const REPORTS = {
     run: async (db, p) => (await db.all(`SELECT b.bill_date, b.bill_no, s.name shop, s.area, m.name medicine, l.batch, l.qty, l.free, l.rate, l.amount, l.status, l.reason,
         (SELECT GROUP_CONCAT(d.name || CASE WHEN c.qty<>l.qty THEN ' (' || (c.qty*1.0) || ')' ELSE '' END, ', ') FROM credits c JOIN doctors d ON d.id=c.doctor_id WHERE c.line_id=l.id) doctor
       FROM ${LINES} JOIN shops s ON s.id=b.shop_id JOIN medicines m ON m.id=l.medicine_id WHERE 1=1${p.sql} ORDER BY b.bill_date DESC, b.bill_no, l.pos`, p.args))
-      .map((r) => ({ ...r, outcome: r.status === 'matched' ? 'Credited' : r.status === 'counter' ? 'Counter sale' : REASONS[r.reason] ?? 'No doctor' })),
+      .map((r) => ({ ...r, outcome: r.status === 'matched' ? 'Traced' : r.status === 'counter' ? 'Counter sale' : REASONS[r.reason] ?? 'No doctor' })),
   },
 };
 
