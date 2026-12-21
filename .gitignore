@@ -1,0 +1,11 @@
+.env
+.env*
+.env*.local
+.vercel
+SETUP-CODE.txt
+data
+dist
+node_modules
+private-data
+test/fixtures
+!.env.example

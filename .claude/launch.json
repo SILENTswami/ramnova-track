@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "rxtrail", "runtimeExecutable": "npm", "runtimeArgs": ["start"], "port": 4180 },
+    { "name": "rxtrail-test", "runtimeExecutable": "npm", "runtimeArgs": ["run", "serve"], "port": 4181, "env": { "PORT": "4181", "DATABASE_URL": "file:data/test.db" } }
+  ]
+}
