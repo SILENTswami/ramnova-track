@@ -31,6 +31,16 @@ const REASONS = {
 };
 
 export const REPORTS = {
+  months: {
+    title: 'Month by month', about: 'Each month’s total sales, how much was traced to a doctor, and how much still needs input.',
+    columns: [t('name', 'Month'), t('bills', 'Bills', 'number'), t('amount', 'Total sales', 'money'), t('traced', 'Traced to doctors', 'money'), t('review', 'Needs decision', 'money'), t('none', 'No doctor yet', 'money'), t('counter', 'Counter sales', 'money'), t('share', 'Traced %', 'percent')],
+    totals: ['bills', 'amount', 'traced', 'review', 'none', 'counter'],
+    run: async (db, p) => (await db.all(`SELECT SUBSTR(b.bill_date,1,7) month, COUNT(DISTINCT b.id) bills, SUM(l.amount) amount,
+        SUM(CASE WHEN l.status='matched' THEN l.amount ELSE 0 END) traced, SUM(CASE WHEN l.status='review' THEN l.amount ELSE 0 END) review,
+        SUM(CASE WHEN l.status='none' THEN l.amount ELSE 0 END) "none", SUM(CASE WHEN l.status='counter' THEN l.amount ELSE 0 END) counter
+      FROM ${LINES} WHERE 1=1${p.sql} GROUP BY 1 ORDER BY 1 DESC`, p.args))
+      .map((r) => ({ ...r, name: new Date(`${r.month}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' }), share: r.amount ? round2((r.traced / r.amount) * 100) : null })),
+  },
   doctors: {
     title: 'Doctor-wise sales', about: 'What each doctor’s assigned medicines sold.',
     columns: [t('name', 'Doctor', 'text', 'doctors'), t('area', 'Area'), t('rep', 'Rep'), t('medicines', 'Medicines sold', 'number'), t('shops', 'Shops', 'number'), t('bills', 'Bills', 'number'), t('qty', 'Qty', 'number'), t('amount', 'Amount', 'money')],

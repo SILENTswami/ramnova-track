@@ -185,3 +185,10 @@ test('re-importing an edited list finds records by code, so a rename updates ins
   assert.deepEqual([shop.name, shop.area], ['Renamed Medical Hall', 'New Area']);
   await ok('DELETE', `/shops/${shop.id}`);
 });
+
+test('the month-by-month report adds up to the bills', async () => {
+  const r = await ok('GET', '/reports/months');
+  const billed = (await ok('GET', '/bills')).reduce((t, b) => t + b.total, 0);
+  assert.equal(r.totals.amount, Math.round(billed * 100) / 100);
+  for (const m of r.rows) assert.equal(Math.round((m.traced + m.review + m.none + m.counter) * 100) / 100, m.amount, m.name);
+});

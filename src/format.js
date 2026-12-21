@@ -16,6 +16,7 @@ export const number = (n) => (n == null ? '–' : num.format(n));
 export const percent = (n) => (n == null ? '–' : `${Math.round(n)}%`);
 export const count = (n, one, many = `${one}s`) => `${number(n)} ${n === 1 ? one : many}`;
 
+const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const date = (s) => (s ? `${Number(s.slice(8, 10))} ${MONTH[s.slice(5, 7) - 1]} ${s.slice(0, 4)}` : '–');
 /** A saved timestamp, in the viewer's own time. */
@@ -36,5 +37,10 @@ export function periods(today) {
     { key: 'pfy', label: `Last year (Apr ${fy - 1} – Mar ${fy})`, from: `${fy - 1}-04-01`, to: `${fy}-03-31` },
     { key: 'all', label: 'All time', from: '', to: '' },
     { key: 'custom', label: 'Choose dates', from: first(y, m), to: today },
+    // Each of the last 24 months by name, so looking back is one click.
+    ...Array.from({ length: 24 }, (_, i) => {
+      const yy = y - Math.floor((12 - m + i) / 12), mm = ((m - 1 - i) % 12 + 12) % 12 + 1;
+      return { key: `m:${yy}-${String(mm).padStart(2, '0')}`, group: 'month', label: `${MONTH_LONG[mm - 1]} ${yy}`, from: first(yy, mm), to: last(yy, mm) };
+    }),
   ];
 }

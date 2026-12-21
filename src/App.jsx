@@ -63,7 +63,7 @@ function Signed({ me, reload }) {
         {me.demo && <div className="note demo"><span><b>This is the demo.</b> All names and numbers are made up, and nothing here touches the real account.</span><span className="actions"><Button kind="small" onClick={resetDemo}>Reset demo</Button><Button kind="small" onClick={leaveDemo}>Leave demo</Button></span></div>}
         <div className="top">
           <button type="button" className="ghost menu" aria-label="Open menu" onClick={() => setOpen(true)}><Icon name="menu" size={22} /></button>
-          <label htmlFor="period">Showing <select id="period" value={key} onChange={(e) => setKey(e.target.value)}>{all.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}</select></label>
+          <label htmlFor="period">Showing <select id="period" value={key} onChange={(e) => setKey(e.target.value)}>{all.filter((p) => !p.group).map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}<optgroup label="A single month">{all.filter((p) => p.group === 'month').map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}</optgroup></select></label>
           {key === 'custom' && <><input type="date" aria-label="From" value={custom.from} max={custom.to} onChange={(e) => setCustom({ ...custom, from: e.target.value })} /><input type="date" aria-label="To" value={custom.to} min={custom.from} onChange={(e) => setCustom({ ...custom, to: e.target.value })} /></>}
         </div>
         <main onClick={() => open && setOpen(false)}>
