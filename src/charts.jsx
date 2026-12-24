@@ -39,7 +39,7 @@ export function Columns({ rows, series, label }) {
       </div>)}</div>
     </div>
     <div className="months">{data.map((r) => <span key={r.month}>{month(r.month)}</span>)}</div>
-    <table className="sr"><caption>{label}</caption><thead><tr><th>Month</th>{series.map((s) => <th key={s.key}>{s.label}</th>)}</tr></thead><tbody>{data.map((r) => <tr key={r.month}><td>{month(r.month)}</td>{series.map((s) => <td key={s.key}>{rupees(r[s.key] ?? 0)}</td>)}</tr>)}</tbody></table>
+    <div className="sr"><table><caption>{label}</caption><thead><tr><th>Month</th>{series.map((s) => <th key={s.key}>{s.label}</th>)}</tr></thead><tbody>{data.map((r) => <tr key={r.month}><td>{month(r.month)}</td>{series.map((s) => <td key={s.key}>{rupees(r[s.key] ?? 0)}</td>)}</tr>)}</tbody></table></div>
   </figure>;
 }
 export const Legend = ({ series }) => <div className="legend">{series.map((s) => <span key={s.key}><i style={{ background: s.color }} />{s.label}</span>)}</div>;
