@@ -2,8 +2,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { KINDS } from '../shared/sheets.js';
 import { address, cleanName, editedAmount, nameKey, round2, samePrice } from '../shared/text.js';
-import { activeOn, splitLine } from '../shared/match.js';
-import { HttpError, bad, deleteBills, insert, newId, now, today, update } from './db.js';
+import { activeOn, splitByPercent, splitLine } from '../shared/match.js';
+import { HttpError, bad, deleteBills, insert, newId, now, today, update, dropSplits } from './db.js';
 import { COOKIE, DEMO_COOKIE, checkPassword, createUser, currentUser, hashPassword, login, logout, startSession } from './auth.js';
 import { rematch } from './rematch.js';
 import { runImport } from './importer.js';
@@ -96,7 +96,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
   api.post('/logout', async (c) => { await logout(db, c, cookie); return c.json({ ok: true }); });
 
   /* ---------- the demo: its own database, opened with one click ---------- */
-  const TABLES = ['credits', 'bill_lines', 'bills', 'payments', 'tie_rules', 'doctor_medicines', 'doctor_shops', 'doctors', 'shops', 'medicines', 'reps', 'imports', 'sessions', 'users', 'settings'];
+  const TABLES = ['credits', 'bill_lines', 'bills', 'payments', 'tie_rules', 'split_rules', 'suggestion_edits', 'past_sales', 'doctor_medicines', 'doctor_shops', 'doctors', 'shops', 'medicines', 'reps', 'imports', 'sessions', 'users', 'settings'];
   /** Makes sure the demo database has its account and sample data, and returns the account. */
   async function demoUser() {
     const found = await db.get("SELECT * FROM users WHERE email='demo@ramnova.invalid'");
@@ -162,7 +162,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
   /** Everything entered so far, for the Guide page: how much there is, and what still needs attention. */
   api.get('/data-summary', async (c) => c.json(await db.get(`SELECT
     (SELECT COUNT(*) FROM doctors WHERE active=1) doctors, (SELECT COUNT(*) FROM shops WHERE active=1) shops, (SELECT COUNT(*) FROM medicines WHERE active=1) medicines, (SELECT COUNT(*) FROM reps WHERE active=1) reps,
-    (SELECT COUNT(*) FROM doctor_medicines WHERE end_date IS NULL) medicine_links, (SELECT COUNT(*) FROM doctor_shops WHERE end_date IS NULL) shop_links, (SELECT COUNT(*) FROM tie_rules) rules,
+    (SELECT COUNT(*) FROM doctor_medicines WHERE end_date IS NULL) medicine_links, (SELECT COUNT(*) FROM doctor_shops WHERE end_date IS NULL) shop_links, (SELECT COUNT(*) FROM (SELECT shop_id, medicine_id FROM tie_rules UNION SELECT shop_id, medicine_id FROM split_rules)) rules,
     (SELECT COUNT(*) FROM bills) bills, (SELECT MIN(bill_date) FROM bills) first_bill, (SELECT MAX(bill_date) FROM bills) last_bill, (SELECT COUNT(*) FROM payments) payments,
     (SELECT COUNT(*) FROM doctors d WHERE active=1 AND NOT EXISTS (SELECT 1 FROM doctor_medicines a WHERE a.doctor_id=d.id AND a.end_date IS NULL)) doctors_without_medicines,
     (SELECT COUNT(*) FROM doctors d WHERE active=1 AND NOT EXISTS (SELECT 1 FROM doctor_shops a WHERE a.doctor_id=d.id AND a.end_date IS NULL)) doctors_without_shops,
@@ -242,7 +242,8 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       const scope = kind === 'doctors' ? await linkScope(id) : null;
       const col = { doctors: 'doctor_id', shops: 'shop_id', medicines: 'medicine_id' }[kind];
       const children = kind === 'reps' ? [{ sql: 'UPDATE doctors SET rep_id=NULL WHERE rep_id=?', args: [id] }]
-        : ['tie_rules', 'doctor_medicines', 'doctor_shops'].filter((t) => !(t === 'doctor_medicines' && kind === 'shops') && !(t === 'doctor_shops' && kind === 'medicines')).map((t) => ({ sql: `DELETE FROM ${t} WHERE ${col}=?`, args: [id] }));
+        : ['tie_rules', 'split_rules', 'suggestion_edits', 'past_sales', 'doctor_medicines', 'doctor_shops'].filter((t) => !(t === 'doctor_medicines' && kind === 'shops') && !(t === 'doctor_shops' && kind === 'medicines')).map((t) => ({ sql: `DELETE FROM ${t} WHERE ${col}=?`, args: [id] }));
+      if (kind === 'doctors') children.unshift(dropSplits(id));
       await db.batch([...children, { sql: `DELETE FROM ${kind} WHERE id=?`, args: [id] }]);
       if (scope) await rematch(db, scope);
       return c.json({ ok: true });
@@ -308,7 +309,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       for (const [otherId, old] of current) {
         if (wanted.has(otherId)) continue;
         if (body.erase) {
-          stmts.push({ sql: `DELETE FROM ${table} WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, { sql: `DELETE FROM tie_rules WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] });
+          stmts.push({ sql: `DELETE FROM ${table} WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, { sql: `DELETE FROM tie_rules WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, dropSplits(id, col, otherId));
           touched[scopeKey].add(otherId);
         } else if (!old.end_date) {
           stmts.push({ sql: `UPDATE ${table} SET end_date=? WHERE doctor_id=? AND ${col}=?`, args: [today(), id, otherId] });
@@ -363,7 +364,16 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       FROM bills b JOIN shops s ON s.id=b.shop_id LEFT JOIN bill_lines l ON l.bill_id=b.id WHERE 1=1${p.sql} GROUP BY b.id ORDER BY b.bill_date DESC, b.created_at DESC, b.bill_no DESC`, p.args));
   });
   const withCandidates = async (lines) => {
-    const [dm, ds] = await Promise.all([db.all('SELECT a.*, d.name FROM doctor_medicines a JOIN doctors d ON d.id=a.doctor_id'), db.all('SELECT a.*, d.name FROM doctor_shops a JOIN doctors d ON d.id=a.doctor_id')]);
+    const [dm, ds, edits, sales] = await Promise.all([
+      db.all('SELECT a.*, d.name FROM doctor_medicines a JOIN doctors d ON d.id=a.doctor_id'), db.all('SELECT a.*, d.name FROM doctor_shops a JOIN doctors d ON d.id=a.doctor_id'),
+      db.all('SELECT e.*, d.name FROM suggestion_edits e JOIN doctors d ON d.id=e.doctor_id'),
+      // What is known for certain about who prescribed what: written on a bill, chosen by hand or by a saved rule. Automatic matches are left out.
+      db.all(`SELECT doctor_id, medicine_id, shop_id, SUM(qty) qty FROM (
+          SELECT c.doctor_id, l.medicine_id, b.shop_id, c.qty FROM credits c JOIN bill_lines l ON l.id=c.line_id JOIN bills b ON b.id=l.bill_id WHERE c.source<>'auto'
+          UNION ALL SELECT doctor_id, medicine_id, shop_id, qty FROM past_sales) GROUP BY 1, 2, 3 HAVING SUM(qty) > 0`),
+    ]);
+    const salesOf = new Map();
+    for (const x of sales) salesOf.set(x.doctor_id, [...(salesOf.get(x.doctor_id) ?? []), x]);
     const creditRows = lines.length ? await db.all('SELECT c.*, d.name FROM credits c JOIN doctors d ON d.id=c.doctor_id WHERE c.line_id IN (SELECT value FROM json_each(?))', [JSON.stringify(lines.map((l) => l.id))]) : [];
     return lines.map((l) => {
       const med = dm.filter((a) => a.medicine_id === l.medicine_id && activeOn(a, l.bill_date));
@@ -371,7 +381,23 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       const ids = new Map();
       for (const a of med) ids.set(a.doctor_id, { id: a.doctor_id, name: a.name, medicine: true, shop: false });
       for (const a of shop) ids.set(a.doctor_id, { ...(ids.get(a.doctor_id) ?? { id: a.doctor_id, name: a.name, medicine: false }), shop: true });
-      return { ...l, credits: creditRows.filter((x) => x.line_id === l.id), candidates: [...ids.values()].sort((a, b) => (b.medicine + b.shop) - (a.medicine + a.shop) || a.name.localeCompare(b.name)) };
+      for (const e of edits) {
+        if (e.medicine_id !== l.medicine_id || e.shop_id !== l.shop_id) continue;
+        ids.set(e.doctor_id, { ...(ids.get(e.doctor_id) ?? { id: e.doctor_id, name: e.name, medicine: false, shop: false }), [e.kind]: true });
+      }
+      const credits = creditRows.filter((x) => x.line_id === l.id);
+      const candidates = [...ids.values()].map((d) => {
+        const own = credits.find((x) => x.doctor_id === d.id && x.source !== 'auto')?.qty ?? 0; // this line itself is not past evidence
+        const sold = (test) => (salesOf.get(d.id) ?? []).filter(test).reduce((t, x) => t + x.qty, 0);
+        return {
+          ...d, here: Math.max(0, round2(sold((x) => x.medicine_id === l.medicine_id && x.shop_id === l.shop_id) - own)),
+          atShop: round2(sold((x) => x.shop_id === l.shop_id && x.medicine_id !== l.medicine_id)), elsewhere: round2(sold((x) => x.medicine_id === l.medicine_id && x.shop_id !== l.shop_id)),
+          ended: [...med, ...shop].filter((a) => a.doctor_id === d.id && a.end_date).map((a) => a.end_date).sort()[0] ?? null,
+        };
+      });
+      const rank = (d) => [d.here, d.medicine + d.shop, d.ended ? 0 : 1, d.atShop, d.elsewhere];
+      candidates.sort((a, b) => { const x = rank(a), y = rank(b); const i = x.findIndex((v, n) => v !== y[n]); return i < 0 ? a.name.localeCompare(b.name) : y[i] - x[i]; });
+      return { ...l, credits, candidates };
     });
   };
   api.get('/bills/:id', async (c) => {
@@ -471,20 +497,46 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     return c.json(await withCandidates(lines));
   });
 
-  /** Always credit this medicine at this shop to one doctor: adds any missing assignment or link, and settles ties. */
+  /**
+   * Always credit this medicine at this shop to one doctor (doctor_id), or share it between several (shares: [{ doctor_id, pct }]).
+   * Adds any missing assignment or link, and settles ties.
+   */
   api.post('/review/always', async (c) => {
-    const { medicine_id, shop_id, doctor_id, since } = await c.req.json();
-    await Promise.all([need('medicines', medicine_id ?? '', 'medicine'), need('shops', shop_id ?? '', 'shop'), need('doctors', doctor_id ?? '', 'doctor')]);
+    const { medicine_id, shop_id, doctor_id, shares, since } = await c.req.json();
+    await Promise.all([need('medicines', medicine_id ?? '', 'medicine'), need('shops', shop_id ?? '', 'shop')]);
+    const parts = Array.isArray(shares) ? shares.map((s) => ({ doctor_id: s.doctor_id, pct: Number(s.pct) })) : [{ doctor_id, pct: 100 }];
+    try { splitByPercent({ qty: 100, amount: 100 }, parts); } catch (e) { throw bad(e.message); }
+    for (const p of parts) await need('doctors', p.doctor_id ?? '', 'doctor');
     const first = read.date(since, 'Date') ?? '9999-12-31';
     // An existing "count from" date is kept, unless the bill being settled is older than it.
-    const link = (table, col, other) => ({ sql: `INSERT INTO ${table} (doctor_id, ${col}) VALUES (?,?) ON CONFLICT (doctor_id, ${col}) DO UPDATE SET end_date=NULL, start_date=CASE WHEN start_date > ? THEN ? ELSE start_date END`, args: [doctor_id, other, first, first] });
-    const stmts = [link('doctor_medicines', 'medicine_id', medicine_id), link('doctor_shops', 'shop_id', shop_id)];
-    stmts.push({ sql: 'INSERT INTO tie_rules (shop_id, medicine_id, doctor_id) VALUES (?,?,?) ON CONFLICT (shop_id, medicine_id) DO UPDATE SET doctor_id=excluded.doctor_id', args: [shop_id, medicine_id, doctor_id] });
+    const link = (table, col, other, doctor) => ({ sql: `INSERT INTO ${table} (doctor_id, ${col}) VALUES (?,?) ON CONFLICT (doctor_id, ${col}) DO UPDATE SET end_date=NULL, start_date=CASE WHEN start_date > ? THEN ? ELSE start_date END`, args: [doctor, other, first, first] });
+    const pair = [shop_id, medicine_id];
+    const stmts = [
+      ...parts.flatMap((p) => [link('doctor_medicines', 'medicine_id', medicine_id, p.doctor_id), link('doctor_shops', 'shop_id', shop_id, p.doctor_id),
+        { sql: "DELETE FROM suggestion_edits WHERE shop_id=? AND medicine_id=? AND doctor_id=? AND kind='removed'", args: [...pair, p.doctor_id] }]),
+      { sql: 'DELETE FROM tie_rules WHERE shop_id=? AND medicine_id=?', args: pair }, { sql: 'DELETE FROM split_rules WHERE shop_id=? AND medicine_id=?', args: pair },
+      ...(parts.length === 1 ? [insert('tie_rules', { shop_id, medicine_id, doctor_id: parts[0].doctor_id })] : parts.map((p) => insert('split_rules', { shop_id, medicine_id, ...p }))),
+    ];
     await db.batch(stmts);
     return c.json(await rematch(db, { shopIds: [shop_id], medicineIds: [medicine_id] }));
   });
 
-  /** Settles specific lines by hand. action: credit (shares), counter (no doctor) or reset (match automatically again). */
+  /** Changes who is suggested for one medicine at one shop. action: remove (wrong name), add (missing name) or reset (as if never changed). */
+  api.post('/review/suggestion', async (c) => {
+    const { medicine_id, shop_id, doctor_id, action } = await c.req.json();
+    await Promise.all([need('medicines', medicine_id ?? '', 'medicine'), need('shops', shop_id ?? '', 'shop'), need('doctors', doctor_id ?? '', 'doctor')]);
+    const row = [shop_id, medicine_id, doctor_id];
+    const stmts = [{ sql: 'DELETE FROM suggestion_edits WHERE shop_id=? AND medicine_id=? AND doctor_id=?', args: row }];
+    if (action === 'remove') {
+      stmts.push(insert('suggestion_edits', { shop_id, medicine_id, doctor_id, kind: 'removed' }), { sql: 'DELETE FROM tie_rules WHERE shop_id=? AND medicine_id=? AND doctor_id=?', args: row });
+      stmts.push({ sql: 'DELETE FROM split_rules WHERE shop_id=?1 AND medicine_id=?2 AND EXISTS (SELECT 1 FROM split_rules x WHERE x.shop_id=?1 AND x.medicine_id=?2 AND x.doctor_id=?3)', args: row });
+    } else if (action === 'add') stmts.push(insert('suggestion_edits', { shop_id, medicine_id, doctor_id, kind: 'added' }));
+    else if (action !== 'reset') throw bad('Unknown action.');
+    await db.batch(stmts);
+    return c.json(await rematch(db, { pair: { shop_id, medicine_id } }));
+  });
+
+  /** Settles specific lines by hand. action: credit (shares, by qty or by pct), counter (no doctor) or reset (match automatically again). */
   api.post('/lines/settle', async (c) => {
     const { line_ids, action, shares } = await c.req.json();
     if (!Array.isArray(line_ids) || !line_ids.length) throw bad('Choose at least one line.');
@@ -495,7 +547,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       stmts.push({ sql: 'DELETE FROM credits WHERE line_id=?', args: [line.id] });
       if (action === 'credit') {
         let parts;
-        try { parts = splitLine(line, shares?.length === 1 ? [{ doctor_id: shares[0].doctor_id, qty: line.qty }] : shares ?? []); } catch (e) { throw bad(e.message); }
+        try { parts = shares?.length > 1 && shares.every((x) => x.pct != null) ? splitByPercent(line, shares) : splitLine(line, shares?.length === 1 ? [{ doctor_id: shares[0].doctor_id, qty: line.qty }] : shares ?? []); } catch (e) { throw bad(e.message); }
         const found = await db.get('SELECT COUNT(*) n FROM doctors WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(parts.map((s) => s.doctor_id))]);
         if (found.n !== parts.length) throw bad('One of those doctors no longer exists.');
         for (const s of parts) stmts.push(insert('credits', { line_id: line.id, ...s, source: 'manual' }));

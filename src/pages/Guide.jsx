@@ -70,11 +70,14 @@ export default function Guide() {
 
       <H id="decide">Answering Needs decision</H>
       <ul>
-        <li><b>Two or more doctors fit:</b> both have the medicine and the shop. Pick who prescribed it.</li>
+        <li><b>Two or more doctors fit:</b> each has the medicine and the shop. Doctors who have sold that medicine at that shop before are shown first; the rest are under <b>Show more</b>. The reason is under each name.</li>
+        <li><b>Wrong name?</b> Press the cross beside it. That doctor is no longer suggested, or matched, for that medicine at that shop. <b>Put back</b> undoes it. If only one doctor is left, the lines go to that doctor; the page asks first.</li>
+        <li><b>Missing name?</b> Choose it under <b>Add another doctor</b>. It stays on the list for that medicine at that shop.</li>
+        <li><b>Split by percentage:</b> press the names that share it and write each one’s part, such as 30, 25 and 45. They must make 100. Keep it for good with <b>Always split like this here</b>, or settle only the lines shown.</li>
         <li><b>No doctor found:</b> nobody has that medicine at that shop. The reason is shown, and the likely doctors are offered first.</li>
         <li><b>Always Dr … here:</b> this medicine at this shop goes to him from now on, and every earlier line like it is settled too. Any missing assignment or link is added.</li>
         <li><b>Only these lines:</b> settles just the lines shown, nothing is remembered.</li>
-        <li><b>See the lines → Split or choose:</b> share one line between doctors by quantity, or mark it as a counter sale.</li>
+        <li><b>See the lines → Split or choose:</b> share one line between doctors by percentage or by units, or mark it as a counter sale.</li>
         <li>Any line can be changed later from its bill (Bills → the bill → Change).</li>
       </ul>
 

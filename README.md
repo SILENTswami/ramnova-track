@@ -22,7 +22,7 @@ A doctor gets a bill line when, on the bill's date, they had **that medicine** a
 | On the bill date… | Result |
 |---|---|
 | exactly one doctor has the medicine and the shop | credited to that doctor |
-| two or more do | waits on **Needs decision**: pick one, split the quantity, or say "always this doctor here" once |
+| two or more do | waits on **Needs decision**: pick one, split it by percentage or units, or say "always" once. Doctors with a past sale of that medicine at that shop come first; names can be removed or added |
 | nobody does | listed under **No doctor found** with the reason and the likely doctors |
 | the sheet's Doctor column names someone | credited to them; `OTC` marks a counter sale |
 

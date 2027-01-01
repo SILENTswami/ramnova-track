@@ -34,6 +34,19 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tie_rules (
     shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, medicine_id TEXT NOT NULL REFERENCES medicines(id) ON DELETE CASCADE,
     doctor_id TEXT NOT NULL REFERENCES doctors(id) ON DELETE CASCADE, PRIMARY KEY (shop_id, medicine_id))`,
+  // "This medicine at this shop is always shared like this": the percentages for one shop and medicine make 100.
+  `CREATE TABLE IF NOT EXISTS split_rules (
+    shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, medicine_id TEXT NOT NULL REFERENCES medicines(id) ON DELETE CASCADE,
+    doctor_id TEXT NOT NULL REFERENCES doctors(id) ON DELETE CASCADE, pct REAL NOT NULL, PRIMARY KEY (shop_id, medicine_id, doctor_id))`,
+  // Names a person took off, or put on, the suggestions for one medicine at one shop.
+  `CREATE TABLE IF NOT EXISTS suggestion_edits (
+    shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, medicine_id TEXT NOT NULL REFERENCES medicines(id) ON DELETE CASCADE,
+    doctor_id TEXT NOT NULL REFERENCES doctors(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('added','removed')),
+    PRIMARY KEY (shop_id, medicine_id, doctor_id))`,
+  // Who sold what where, from older sheets that are not kept as bills. Only used to rank suggestions; never counted as sales.
+  `CREATE TABLE IF NOT EXISTS past_sales (
+    shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE, medicine_id TEXT NOT NULL REFERENCES medicines(id) ON DELETE CASCADE,
+    doctor_id TEXT NOT NULL REFERENCES doctors(id) ON DELETE CASCADE, qty REAL NOT NULL, PRIMARY KEY (shop_id, medicine_id, doctor_id))`,
   `CREATE TABLE IF NOT EXISTS imports (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, filename TEXT, added INTEGER NOT NULL, updated INTEGER NOT NULL, skipped INTEGER NOT NULL,
     user_name TEXT, created_at TEXT NOT NULL)`,
@@ -115,6 +128,12 @@ export const deleteBills = (where, args = []) => [
   { sql: `DELETE FROM bill_lines WHERE bill_id IN (SELECT b.id FROM bills b WHERE ${where})`, args },
   { sql: `DELETE FROM bills WHERE id IN (SELECT b.id FROM bills b WHERE ${where})`, args },
 ];
+
+/** Statements that forget every saved split naming this doctor (a split short of one doctor no longer makes 100). `col` narrows it to one shop or medicine. */
+export const dropSplits = (doctorId, col, id) => ({
+  sql: `DELETE FROM split_rules WHERE ${col ? `${col}=?2 AND ` : ''}EXISTS (SELECT 1 FROM split_rules x WHERE x.shop_id=split_rules.shop_id AND x.medicine_id=split_rules.medicine_id AND x.doctor_id=?1)`,
+  args: col ? [doctorId, id] : [doctorId],
+});
 
 export const newId = (prefix) => `${prefix}_${randomBytes(9).toString('hex')}`;
 export const now = () => new Date().toISOString();

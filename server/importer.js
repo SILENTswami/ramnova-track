@@ -109,7 +109,8 @@ export async function runImport(db, { kind, records, filename, options = {}, dry
   return { ...summary, importId };
 }
 
-async function importBills(db, records, { createMissing = true, duplicates = 'skip', learn = false }, importId, stmts) {
+async function importBills(db, records, { createMissing = true, duplicates = 'skip', learn = false, onlyLearn = false }, importId, stmts) {
+  if (onlyLearn) return rememberSales(db, records, stmts);
   const [shopRows, medRows, doctorRows, billRows] = await Promise.all([
     db.all('SELECT id, name, name_key, code, city, area FROM shops'), db.all('SELECT id, name, name_key, code, rate, gst_pct, mrp, company_code FROM medicines'),
     db.all('SELECT id, name, name_key, code FROM doctors'), db.all('SELECT id, bill_no, bill_date, shop_id FROM bills'),
@@ -194,6 +195,26 @@ async function importBills(db, records, { createMissing = true, duplicates = 'sk
 }
 
 /**
+ * Remembers who sold which medicine at which shop, from a sheet that names the doctors, without adding any bills.
+ * It only ranks the suggestions on Needs decision. Names that aren't on file are left out, and reading a sheet again replaces what it said before.
+ */
+async function rememberSales(db, records, stmts) {
+  const [shopRows, medRows, doctorRows] = await Promise.all(['shops', 'medicines', 'doctors'].map((t) => db.all(`SELECT id, name, name_key, code FROM ${t}`)));
+  const shops = registry('shops', 'shp', shopRows, [], { codesDiffer: true }), meds = registry('medicines', 'med', medRows, [], { packs: true }), doctors = registry('doctors', 'doc', doctorRows, []);
+  const sold = new Map(), unknown = new Set();
+  let skippedRows = 0;
+  for (const r of records) {
+    const shop = shops.find(r.shop, r.shop_code), med = meds.find(r.medicine, r.medicine_code), doctor = filled(r.doctor) ? doctors.find(r.doctor) : null;
+    if (!shop || !med || !doctor) { skippedRows++; if (filled(r.doctor) && !doctor && !COUNTER.has(nameKey(r.doctor))) unknown.add(cleanName(r.doctor)); continue; }
+    const key = `${shop.id}|${med.id}|${doctor.id}`;
+    sold.set(key, round2((sold.get(key) ?? 0) + r.qty));
+  }
+  const kept = [...sold].filter(([, qty]) => qty > 0);
+  for (const [key, qty] of kept) stmts.push({ sql: 'INSERT INTO past_sales (shop_id, medicine_id, doctor_id, qty) VALUES (?,?,?,?) ON CONFLICT (shop_id, medicine_id, doctor_id) DO UPDATE SET qty=excluded.qty', args: [...key.split('|'), qty] });
+  return { onlyLearn: true, remembered: kept.length, added: 0, updated: 0, skipped: 0, skippedRows, unknownDoctors: [...unknown] };
+}
+
+/**
  * Gives a shop the city and area written on the bill where it has none. An address typed in by hand is kept.
  * Sheets used to have only a city, which was saved as the area: that is replaced once the sheet has a real area.
  */
@@ -232,7 +253,7 @@ async function fillDetails(db, bills, stmts) {
  * Existing links, stopped links and rules are left as they are.
  */
 async function learnFrom(db, taught, stmts) {
-  const [dm, ds, rules] = await Promise.all([db.all('SELECT doctor_id, medicine_id FROM doctor_medicines'), db.all('SELECT doctor_id, shop_id FROM doctor_shops'), db.all('SELECT shop_id, medicine_id FROM tie_rules')]);
+  const [dm, ds, rules] = await Promise.all([db.all('SELECT doctor_id, medicine_id FROM doctor_medicines'), db.all('SELECT doctor_id, shop_id FROM doctor_shops'), db.all('SELECT shop_id, medicine_id FROM tie_rules UNION SELECT shop_id, medicine_id FROM split_rules')]);
   const haveDm = new Set(dm.map((r) => `${r.doctor_id}|${r.medicine_id}`)), haveDs = new Set(ds.map((r) => `${r.doctor_id}|${r.shop_id}`)), haveRule = new Set(rules.map((r) => `${r.shop_id}|${r.medicine_id}`));
   const newDm = new Set(), newDs = new Set(), votes = new Map();
   for (const [d, m, s] of taught) {

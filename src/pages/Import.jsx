@@ -39,7 +39,7 @@ function Mapper({ kind, file, onDone }) {
   const [head, setHead] = useState(() => findHeaderRow(kind, rows));
   const headers = rows[head] ?? [];
   const [map, setMap] = useState(() => autoMap(kind, headers));
-  const [opts, setOpts] = useState({ createMissing: true, duplicates: 'skip', learn: true });
+  const [opts, setOpts] = useState({ createMissing: true, duplicates: 'skip', learn: true, onlyLearn: false });
   const [check, setCheck] = useState(null);
   const [done, setDone] = useState(null);
   const [busy, run] = useAction();
@@ -47,11 +47,12 @@ function Mapper({ kind, file, onDone }) {
   const missing = fields.filter((f) => f.required && map[f.key] === undefined);
   const changeSheet = (i) => { const h = findHeaderRow(kind, file.sheets[i].rows); setSheetAt(i); setHead(h); setMap(autoMap(kind, file.sheets[i].rows[h] ?? [])); setCheck(null); };
   const changeHead = (h) => { setHead(h); setMap(autoMap(kind, rows[h] ?? [])); setCheck(null); };
+  const learning = opts.onlyLearn && map.doctor !== undefined;
   const columnName = (i) => `${String.fromCharCode(65 + (i % 26)).repeat(Math.floor(i / 26) + 1)}: ${headers[i] ?? '(no heading)'}`;
   const send = (dryRun) => run(async () => {
     const size = new Blob([JSON.stringify(records)]).size;
     if (size > 4e6) throw new Error(`This sheet is too big to send in one go (${count(records.length, 'row')}). Split it into two or three files, for example by month, and import each one.`);
-    const r = await post('/import', { kind, records, filename: file.name, options: opts, dryRun }, { quiet: dryRun }); if (dryRun) setCheck(r); else setDone(r); });
+    const r = await post('/import', { kind, records, filename: file.name, options: { ...opts, onlyLearn: learning }, dryRun }, { quiet: dryRun }); if (dryRun) setCheck(r); else setDone(r); });
 
   if (done) return <Result kind={kind} r={done} onDone={onDone} />;
   return <>
@@ -73,20 +74,24 @@ function Mapper({ kind, file, onDone }) {
     {problems.length > 0 && <Section title={`${count(problems.length, 'row')} will be left out`} note="Fix them in the sheet and import it again; rows already imported are skipped."><ul className="plain-list">{problems.slice(0, 12).map((p) => <li key={p.row}><span>Row {p.row}</span><span>{p.message}</span></li>)}</ul>{problems.length > 12 && <p className="sub">and {problems.length - 12} more</p>}</Section>}
     <Section title="Before you import">
       {kind === 'bills' && <div style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
-        <label className="check"><input type="checkbox" checked={opts.createMissing} onChange={(e) => { setOpts({ ...opts, createMissing: e.target.checked }); setCheck(null); }} /><span>Add shops and medicines that aren’t in your lists yet<small>Untick to leave those rows out instead.</small></span></label>
-        {map.doctor !== undefined && <label className="check"><input type="checkbox" checked={opts.learn} onChange={(e) => { setOpts({ ...opts, learn: e.target.checked }); setCheck(null); }} /><span>Learn from the Doctor column<small>Gives each named doctor the medicines and shops on his lines, if he doesn't have them yet. Where a medicine at a shop always went to the same doctor, at least twice, future bills for it go to him by themselves.</small></span></label>}
-        <label className="check"><input type="checkbox" checked={opts.duplicates === 'replace'} onChange={(e) => { setOpts({ ...opts, duplicates: e.target.checked ? 'replace' : 'skip' }); setCheck(null); }} /><span>Replace bills that are already entered<small>Otherwise a bill number already entered for that shop is skipped. Replacing clears any doctor you chose by hand on those bills.</small></span></label>
+        {!learning && <label className="check"><input type="checkbox" checked={opts.createMissing} onChange={(e) => { setOpts({ ...opts, createMissing: e.target.checked }); setCheck(null); }} /><span>Add shops and medicines that aren’t in your lists yet<small>Untick to leave those rows out instead.</small></span></label>}
+        {map.doctor !== undefined && <label className="check"><input type="checkbox" checked={opts.onlyLearn} onChange={(e) => { setOpts({ ...opts, onlyLearn: e.target.checked }); setCheck(null); }} /><span>Don’t add these bills, only remember who sold what<small>For an older sheet that names the doctors. It makes the suggestions on Needs decision better and is never counted as sales.</small></span></label>}
+        {map.doctor !== undefined && !learning && <label className="check"><input type="checkbox" checked={opts.learn} onChange={(e) => { setOpts({ ...opts, learn: e.target.checked }); setCheck(null); }} /><span>Learn from the Doctor column<small>Gives each named doctor the medicines and shops on his lines, if he doesn't have them yet. Where a medicine at a shop always went to the same doctor, at least twice, future bills for it go to him by themselves.</small></span></label>}
+        {!learning && <label className="check"><input type="checkbox" checked={opts.duplicates === 'replace'} onChange={(e) => { setOpts({ ...opts, duplicates: e.target.checked ? 'replace' : 'skip' }); setCheck(null); }} /><span>Replace bills that are already entered<small>Otherwise a bill number already entered for that shop is skipped. Replacing clears any doctor you chose by hand on those bills.</small></span></label>}
       </div>}
       {missing.length > 0 ? <p style={{ color: 'var(--red)' }}>Choose a column for {missing.map((f) => f.label).join(', ')}.</p>
         : !check ? <Button kind="primary" busy={busy} disabled={!records.length} onClick={() => send(true)}>Check {count(records.length, 'row')}</Button>
-          : <><Summary kind={kind} r={check} /><div className="actions" style={{ marginTop: 16 }}><Button kind="primary" busy={busy} disabled={!check.added && !check.updated && !check.addressed && !check.detailed} onClick={() => send(false)}>Import now</Button><Button onClick={() => setCheck(null)}>Back</Button></div></>}
+          : <><Summary kind={kind} r={check} /><div className="actions" style={{ marginTop: 16 }}><Button kind="primary" busy={busy} disabled={!check.added && !check.updated && !check.addressed && !check.detailed && !check.remembered} onClick={() => send(false)}>Import now</Button><Button onClick={() => setCheck(null)}>Back</Button></div></>}
     </Section>
   </>;
 }
 
 const List = ({ title, items }) => (items?.length ? <details style={{ marginTop: 8 }}><summary>{title} ({number(items.length)})</summary><p className="sub" style={{ marginTop: 4 }}>{items.slice(0, 60).join(' · ')}{items.length > 60 ? ` and ${items.length - 60} more` : ''}</p></details> : null);
 
+const remembered = (r) => `${count(r.remembered, 'combination')} of doctor, medicine and shop`;
+
 function Summary({ kind, r }) {
+  if (r.onlyLearn) return <div><p><b>{remembered(r)}</b> will be remembered for the suggestions. No bills are added.{r.skippedRows ? ` ${count(r.skippedRows, 'row')} left out: no doctor named, or a name that isn’t in your lists.` : ''}</p><List title="Doctor names that aren’t in your doctor list" items={r.unknownDoctors} /></div>;
   return <div>
     {kind === 'bills' ? <p><b>{count(r.added, 'new bill')}</b> with {count(r.lines, 'medicine line')}, worth {rupees(r.total)}{r.from && `, dated ${date(r.from)} to ${date(r.to)}`}.{r.alreadyThere ? ` ${count(r.alreadyThere, 'bill')} ${r.updated ? 'will be replaced' : 'are already entered and will not be added again'}.` : ''}{r.skippedRows ? ` ${count(r.skippedRows, 'row')} left out for unknown names.` : ''}</p>
       : <p><b>{count(r.added, 'new')}</b>, {number(r.updated)} updated{r.repeated ? `, ${number(r.repeated)} repeated rows joined` : ''}.</p>}
@@ -103,6 +108,7 @@ function Summary({ kind, r }) {
 
 function Result({ kind, r, onDone }) {
   const o = r.outcome ?? {};
+  if (r.onlyLearn) return <div className="empty" style={{ textAlign: 'left' }}><h3>Remembered.</h3><p style={{ margin: '4px 0 0' }}>{remembered(r)} now help the suggestions. No bills were added.</p><div className="actions"><Link className="btn primary" to="/decide">See Needs decision</Link><Button onClick={onDone}>Import another file</Button></div></div>;
   return <div className="empty" style={{ textAlign: 'left' }}>
     <h3>Imported.</h3>
     {kind === 'bills' ? <><p style={{ margin: '4px 0 0' }}>{count(r.added + r.updated, 'bill')} saved.{r.addressed ? ` ${count(r.addressed, 'shop')} got an address.` : ''}{r.detailed ? ` ${count(r.detailed, 'line')} on earlier bills got missing details.` : ''}{r.added + r.updated > 0 && <> Of the medicine lines, traced to a doctor: {number(o.matched ?? 0)}, waiting for your decision: {number(o.review ?? 0)}, no doctor yet: {number(o.none ?? 0)}.{o.counter ? ` ${count(o.counter, 'line was', 'lines were')} marked OTC on the sheet, so no doctor gets ${o.counter === 1 ? 'it' : 'them'}.` : ''}</>}{r.learned && r.learned.medicines + r.learned.shops + r.learned.rules > 0 ? ` It learned ${count(r.learned.medicines + r.learned.shops, 'new link')} and ${count(r.learned.rules, 'rule')}${r.rematched ? `, which updated ${count(r.rematched, 'other bill line')}` : ''}.` : ''}</p>
