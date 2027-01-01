@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { address } from '../../shared/text.js';
 import { get, post, useApi } from '../api.js';
@@ -6,25 +6,30 @@ import { count, date, number, rupees } from '../format.js';
 import { Button, Empty, Page, Picker, REASONS, Status, Wait, ask, useAction, usePeriod } from '../ui.jsx';
 import { Given, Suggestions, evenPercents, fillRest, given, suggest, worth } from '../suggest.jsx';
 import { Settle } from './Bills.jsx';
+import { CheckAnswers } from './Check.jsx';
 
 export default function Review() {
   const [params, setParams] = useSearchParams();
-  const tab = params.get('tab') === 'none' ? 'none' : 'review';
+  const view = ['none', 'check'].includes(params.get('tab')) ? params.get('tab') : 'review';
+  const tab = view === 'none' ? 'none' : 'review';
+  const tabs = useRef(null);
   const q = usePeriod(`&status=${tab}`);
   const state = useApi(`/review${q}`);
   const other = useApi(`/review${usePeriod(`&status=${tab === 'none' ? 'review' : 'none'}`)}`);
   const opts = useApi('/options');
   const counts = { [tab]: state.data?.total, [tab === 'none' ? 'review' : 'none']: other.data?.total };
-  return <Page title="Needs decision" sub="Bill lines that couldn’t be traced to exactly one doctor. Lines with the same medicine at the same shop are grouped, so one answer settles them all.">
-    <div className="tabs" role="tablist">
-      {[['review', 'Two or more doctors fit'], ['none', 'No doctor found']].map(([k, label]) => <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setParams(k === 'none' ? { tab: 'none' } : {})}>{label}{counts[k] ? ` · ${number(counts[k].lines)}` : ''}</button>)}
+  // On a phone the tabs run off the side, so bring the chosen one into view, again once the counts have widened them.
+  useEffect(() => { const t = tabs.current?.querySelector('[aria-selected=true]'); if (t) tabs.current.scrollLeft = t.offsetLeft - tabs.current.offsetLeft - 20; }, [view, state.data, other.data]);
+  return <Page title="Needs decision" sub={view === 'check' ? 'The answers already given, to make sure each medicine went to the right doctor.' : 'Bill lines that couldn’t be traced to exactly one doctor. Lines with the same medicine at the same shop are grouped, so one answer settles them all.'}>
+    <div className="tabs" role="tablist" ref={tabs}>
+      {[['review', 'Two or more doctors fit'], ['none', 'No doctor found'], ['check', 'Check answers']].map(([k, label]) => <button key={k} role="tab" type="button" aria-selected={view === k} onClick={() => setParams(k === 'review' ? {} : { tab: k })}>{label}{counts[k] ? ` · ${number(counts[k].lines)}` : ''}</button>)}
     </div>
-    <Wait state={state}>{(d) => (!d.groups.length
+    {view === 'check' ? <CheckAnswers /> : <Wait state={state}>{(d) => (!d.groups.length
       ? <Empty title={tab === 'review' ? 'Nothing to decide' : 'Every line has a doctor'}>{tab === 'review' ? 'When two doctors have the same medicine at the same shop, their bill lines wait here.' : 'Lines show up here when nobody has been assigned that medicine at that shop.'}</Empty>
       : <>
         <p className="sub" style={{ marginBottom: 14 }}>{count(d.total.lines, 'line')} worth {rupees(d.total.amount)}, in {count(d.total.groups, 'group')}{d.groups.length < d.total.groups ? `. Showing the largest ${d.groups.length}.` : '.'}</p>
         {d.groups.map((g) => <Group key={`${g.medicine_id}${g.shop_id}${g.reason}`} g={g} tab={tab} doctors={opts.data?.doctors ?? []} q={q} />)}
-      </>)}</Wait>
+      </>)}</Wait>}
   </Page>;
 }
 

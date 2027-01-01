@@ -79,6 +79,7 @@ export default function Guide() {
         <li><b>Only these lines:</b> settles just the lines shown, nothing is remembered.</li>
         <li><b>See the lines → Split or choose:</b> share one line between doctors by percentage or by units, or mark it as a counter sale.</li>
         <li>Any line can be changed later from its bill (Bills → the bill → Change).</li>
+        <li><b><Link to="/decide?tab=check">Check answers</Link>:</b> goes through what was decided, by doctor, medicine or shop. <b>Worth a look</b> means older sheets name a different doctor for that medicine at that shop. Press <b>Correct</b> to tick an answer, <b>Change doctor</b> to fix it, or <b>Change ratio</b> to share a split differently. If an answer changes later, its tick goes and it comes back to be checked.</li>
       </ul>
 
       <H id="reports">Reports and backup</H>

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { createApi } from '../server/api.js';
 import { openDb } from '../server/db.js';
-import { decideLine, evenPercents, splitByPercent, suggest } from '../shared/match.js';
+import { decideLine, evenPercents, splitByPercent, suggest, verdict } from '../shared/match.js';
 
 let db, app, dir, cookie = '';
 const call = async (method, path, body) => {
@@ -115,4 +115,38 @@ test('a saved split goes when a doctor in it loses the shop for good, or is dele
   await ok('DELETE', `/doctors/${D.Dev}`);
   for (const t of ['split_rules', 'suggestion_edits', 'past_sales']) assert.equal((await db.all(`SELECT * FROM ${t} WHERE doctor_id=?`, [D.Dev])).length, 0, t);
   assert.equal((await db.all('SELECT * FROM split_rules')).length, 0);
+});
+
+test('checking answers: compared with past sales, ticked, and back again once the answer changes', async () => {
+  assert.deepEqual([verdict(['a'], []), verdict(['a'], [{ id: 'a' }]), verdict(['a'], [{ id: 'b' }]), verdict(['a'], [{ id: 'a' }, { id: 'b' }]), verdict(['a', 'c'], [{ id: 'a' }])], ['unknown', 'good', 'look', 'look', 'look']);
+  const answers = async () => (await ok('GET', '/review/answers')).filter((g) => g.medicine_id === med && g.shop_id === shop);
+  await edit(D.Ann, 'reset'); await edit(D.Bob, 'reset');
+  const ids = [await bill(10), await bill(20)], lines = []; for (const id of ids) lines.push((await lineOf(id)).id);
+  assert.deepEqual(await answers(), [], 'lines still waiting are not answers');
+  await ok('POST', '/lines/settle', { line_ids: lines, action: 'credit', shares: [{ doctor_id: D.Bob }] });
+  let [g, ...more] = await answers();
+  assert.deepEqual([more.length, g.by, g.how, g.verdict, g.checked, g.qty, g.past.map((p) => [p.name, p.qty])], [0, 'you', 'manual', 'look', false, 30, [['Ann', 30]]], 'the answer itself is not taken as proof');
+  const stale = g.lines.map(({ id, answer }) => ({ id, answer }));
+  await ok('POST', '/review/checked', { lines: stale });
+  assert.equal((await answers())[0].checked, true);
+  await ok('POST', '/lines/settle', { line_ids: lines, action: 'credit', shares: [{ doctor_id: D.Ann }] });
+  [g] = await answers();
+  assert.deepEqual([g.verdict, g.checked], ['good', false], 'a changed answer has to be looked at again');
+  assert.equal((await call('POST', '/review/checked', { lines: stale })).status, 409, 'an answer that changed on another screen is not ticked unseen');
+});
+test('a ratio can be changed: for these lines, or for the saved split', async () => {
+  const answers = async () => (await ok('GET', '/review/answers')).filter((g) => g.medicine_id === med && g.shop_id === shop);
+  const ratio = async () => (await answers()).map((g) => [g.how, g.lines.length, Object.fromEntries(g.doctors.map((d) => [d.name, [d.qty, d.amount]]))]);
+  const ids = (await answers())[0].lines.map((l) => l.id);
+  const pct = (a, b) => [{ doctor_id: D.Ann, pct: a }, { doctor_id: D.Bob, pct: b }];
+  await ok('POST', '/lines/settle', { line_ids: ids, action: 'credit', shares: pct(60, 40) });
+  assert.deepEqual(await ratio(), [['manual', 2, { Ann: [18, 1800], Bob: [12, 1200] }]]);
+  await ok('POST', '/lines/settle', { line_ids: ids, action: 'credit', shares: pct(25, 75) });
+  assert.deepEqual(await ratio(), [['manual', 2, { Bob: [22.5, 2250], Ann: [7.5, 750] }]]);
+  await ok('POST', '/lines/settle', { line_ids: ids, action: 'reset' });
+  await ok('POST', '/review/always', { medicine_id: med, shop_id: shop, shares: pct(60, 40) });
+  await ok('POST', '/review/checked', { lines: (await answers())[0].lines.map(({ id, answer }) => ({ id, answer })) });
+  await ok('POST', '/review/always', { medicine_id: med, shop_id: shop, shares: pct(10, 90) });
+  const [g] = await answers();
+  assert.deepEqual([g.how, g.checked, g.doctors.map((d) => [d.name, d.pct, d.qty])], ['rule', false, [['Bob', 90, 27], ['Ann', 10, 3]]], 'the new ratio reaches the lines the old one settled, and needs a fresh tick');
 });

@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { KINDS } from '../shared/sheets.js';
 import { address, cleanName, editedAmount, nameKey, round2, samePrice } from '../shared/text.js';
-import { activeOn, splitByPercent, splitLine } from '../shared/match.js';
+import { activeOn, answerKey, splitByPercent, splitLine, verdict } from '../shared/match.js';
 import { HttpError, bad, deleteBills, insert, newId, now, today, update, dropSplits } from './db.js';
 import { COOKIE, DEMO_COOKIE, checkPassword, createUser, currentUser, hashPassword, login, logout, startSession } from './auth.js';
 import { rematch } from './rematch.js';
@@ -534,6 +534,59 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     else if (action !== 'reset') throw bad('Unknown action.');
     await db.batch(stmts);
     return c.json(await rematch(db, { pair: { shop_id, medicine_id } }));
+  });
+
+  /**
+   * Every settled line, for checking: lines with the same medicine, shop and answer come as one. `by` says who settled it: you (by hand, or by an
+   * "always" rule) or self (only one doctor fitted, or the bill named the doctor).
+   * Past sales here are only what older sheets or the bills themselves say, never the answers being checked.
+   */
+  api.get('/review/answers', async (c) => {
+    const p = within(range(c));
+    const from = `FROM bill_lines l JOIN bills b ON b.id=l.bill_id`, where = `WHERE l.status IN ('matched','counter')${p.sql}`;
+    const [splits, lines, credits, known] = await Promise.all([
+      db.all('SELECT * FROM split_rules'),
+      db.all(`SELECT l.id, l.bill_id, l.medicine_id, l.qty, l.amount, l.status, l.locked, l.checked, b.bill_no, b.bill_date, b.shop_id, m.name medicine, s.name shop, s.area, s.city ${from} JOIN medicines m ON m.id=l.medicine_id JOIN shops s ON s.id=b.shop_id ${where} ORDER BY b.bill_date, b.bill_no`, p.args),
+      db.all(`SELECT c.*, d.name ${from} JOIN credits c ON c.line_id=l.id JOIN doctors d ON d.id=c.doctor_id ${where}`, p.args),
+      db.all(`SELECT x.shop_id, x.medicine_id, x.doctor_id id, d.name, SUM(x.qty) qty FROM (
+          SELECT b.shop_id, l.medicine_id, c.doctor_id, c.qty FROM credits c JOIN bill_lines l ON l.id=c.line_id JOIN bills b ON b.id=l.bill_id WHERE c.source='bill'
+          UNION ALL SELECT shop_id, medicine_id, doctor_id, qty FROM past_sales) x JOIN doctors d ON d.id=x.doctor_id GROUP BY 1, 2, 3 HAVING SUM(x.qty) > 0 ORDER BY qty DESC`),
+    ]);
+    const creditsOf = new Map(), pastOf = new Map(), groups = new Map();
+    for (const x of credits) creditsOf.set(x.line_id, [...(creditsOf.get(x.line_id) ?? []), x]);
+    for (const { shop_id, medicine_id, ...x } of known) pastOf.set(`${shop_id}|${medicine_id}`, [...(pastOf.get(`${shop_id}|${medicine_id}`) ?? []), x]);
+    for (const l of lines) {
+      const mine = creditsOf.get(l.id) ?? [], how = l.status === 'counter' ? 'counter' : mine[0]?.source ?? 'manual';
+      const key = answerKey(l.status, mine), checked = l.checked === key;
+      // Shares chosen by hand can differ from line to line; a rule's are the same apart from rounding.
+      const share = mine.map((x) => `${x.doctor_id}${how === 'manual' ? Math.round((x.qty * 100) / l.qty) : ''}`).sort().join(',');
+      const at = [l.medicine_id, l.shop_id, how, share, checked].join('|');
+      const g = groups.get(at) ?? { key: at, medicine_id: l.medicine_id, medicine: l.medicine, shop_id: l.shop_id, shop: l.shop, area: l.area, city: l.city, status: l.status, how, by: how === 'auto' || how === 'bill' ? 'self' : 'you', checked, qty: 0, amount: 0, locked: 0, doctors: [], lines: [] };
+      g.qty = round2(g.qty + l.qty); g.amount = round2(g.amount + l.amount); g.locked ||= l.locked;
+      g.lines.push({ id: l.id, bill_id: l.bill_id, bill_no: l.bill_no, bill_date: l.bill_date, qty: l.qty, amount: l.amount, answer: key });
+      for (const x of mine) {
+        let d = g.doctors.find((y) => y.id === x.doctor_id);
+        // A saved split says its own percentages; small quantities round them.
+        if (!d) g.doctors.push(d = { id: x.doctor_id, name: x.name, qty: 0, amount: 0, pct: how === 'rule' ? splits.find((r) => r.shop_id === l.shop_id && r.medicine_id === l.medicine_id && r.doctor_id === x.doctor_id)?.pct ?? null : null });
+        d.qty = round2(d.qty + x.qty); d.amount = round2(d.amount + x.amount);
+      }
+      groups.set(at, g);
+    }
+    return c.json([...groups.values()].map((g) => {
+      const past = pastOf.get(`${g.shop_id}|${g.medicine_id}`) ?? [];
+      return { ...g, doctors: g.doctors.sort((a, b) => b.amount - a.amount), past, verdict: g.how === 'bill' ? 'good' : verdict(g.doctors.map((d) => d.id), past) };
+    }));
+  });
+  /** Ticks answers as correct, or takes the tick off. Each line comes with the answer that was on screen, so one that changed meanwhile isn't ticked unseen. */
+  api.post('/review/checked', async (c) => {
+    const { lines, checked } = await c.req.json();
+    if (!Array.isArray(lines) || !lines.length) throw bad('Choose at least one line.');
+    const ids = JSON.stringify(lines.map((l) => l.id));
+    const [rows, credits] = await Promise.all([db.all('SELECT id, status FROM bill_lines WHERE id IN (SELECT value FROM json_each(?))', [ids]), db.all('SELECT * FROM credits WHERE line_id IN (SELECT value FROM json_each(?))', [ids])]);
+    const now = new Map(rows.map((r) => [r.id, answerKey(r.status, credits.filter((x) => x.line_id === r.id))]));
+    if (lines.some((l) => now.get(l.id) !== l.answer)) throw new HttpError(409, 'One of these answers was changed meanwhile. Reload the page and look again.');
+    await db.batch(lines.map((l) => update('bill_lines', l.id, { checked: checked === false ? null : l.answer })));
+    return c.json({ ok: true, lines: lines.length });
   });
 
   /** Settles specific lines by hand. action: credit (shares, by qty or by pct), counter (no doctor) or reset (match automatically again). */

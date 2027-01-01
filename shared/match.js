@@ -82,3 +82,15 @@ export function suggest(candidates) {
   if (!likely.length) likely = fits;
   return { proven, fits, likely, others: fits.filter((c) => !likely.includes(c)), removed };
 }
+
+/** Names the exact answer on a line: who gets how much. A tick is saved with this, so it stops counting by itself once the answer changes. */
+export const answerKey = (status, credits) => [status, ...credits.map((c) => `${c.doctor_id}:${c.qty}`).sort()].join('|');
+
+/**
+ * Compares an answer with who is known to have sold this medicine at this shop before, [{ id, name, qty }].
+ * good: exactly those doctors. look: somebody else did, or somebody is missing. unknown: there is nothing to compare with.
+ */
+export function verdict(doctorIds, past) {
+  if (!past.length) return 'unknown';
+  return past.length === doctorIds.length && past.every((p) => doctorIds.includes(p.id)) ? 'good' : 'look';
+}

@@ -93,7 +93,7 @@ export async function openDb(url, authToken) {
   // Columns added after the first version. ALTER TABLE has no IF NOT EXISTS, so check first.
   for (const [table, columns] of Object.entries({
     shops: [['code', 'TEXT', true], ['city', 'TEXT']], medicines: [['code', 'TEXT', true], ['company_code', 'TEXT']], doctors: [['code', 'TEXT', true]],
-    bill_lines: [['scheme', 'TEXT'], ['net_rate', 'REAL']],
+    bill_lines: [['scheme', 'TEXT'], ['net_rate', 'REAL'], ['checked', 'TEXT']],
   })) {
     const have = (await client.execute(`PRAGMA table_info(${table})`)).rows.map((r) => r.name);
     const stmts = columns.filter(([name]) => !have.includes(name)).flatMap(([name, type, indexed]) => [

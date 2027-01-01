@@ -63,43 +63,54 @@ export function BillPage() {
   </Page>}</Wait>;
 }
 
-/** Choose, split or clear the doctor for one bill line. A split can be written as percentages or as units. */
+/** What each doctor has, as percentages that make exactly 100. */
+const inPercent = (credits, qty) => {
+  const list = credits.map((c) => c.pct ?? round2((c.qty * 100) / qty));
+  return list.map((p, i) => (i === list.length - 1 ? round2(100 - list.slice(0, -1).reduce((t, x) => t + x, 0)) : p));
+};
+
+/**
+ * Choose, split or clear the doctor for one bill line. A split can be written as percentages or as units.
+ * With `line.ids` it settles several lines that share one answer, by percentage only. `line.ratio` opens it to change a split's percentages,
+ * and `line.always` says the answer came from an "always" rule, so changing the rule is ticked to begin with.
+ */
 export function Settle({ line, onClose }) {
   const opts = useApi('/options');
   const { fits, likely, removed } = suggest(line.candidates);
-  const [shares, setShares] = useState(() => (line.credits.length ? line.credits.map((c) => ({ doctor_id: c.doctor_id, qty: c.qty, pct: round2((c.qty * 100) / line.qty) })) : [{ doctor_id: fits.length === 1 ? fits[0].id : '', qty: line.qty, pct: 100 }]));
-  const [by, setBy] = useState(line.credits.length > 1 ? 'qty' : 'pct');
-  const [always, setAlways] = useState(false);
+  const [shares, setShares] = useState(() => (line.credits.length ? line.credits.map((c, i) => ({ doctor_id: c.doctor_id, qty: c.qty, pct: inPercent(line.credits, line.qty)[i] })) : [{ doctor_id: fits.length === 1 ? fits[0].id : '', qty: line.qty, pct: 100 }]));
+  const [by, setBy] = useState(line.credits.length > 1 && !line.ids ? 'qty' : 'pct');
+  const [always, setAlways] = useState(Boolean(line.always));
+  const ids = line.ids ?? [line.id];
   const [busy, run] = useAction();
   const split = shares.length > 1;
   const whole = by === 'pct' ? 100 : line.qty;
-  const settle = (action, body = {}) => run(async () => { await post('/lines/settle', { line_ids: [line.id], action, ...body }); onClose(); }, { counter: 'Marked as a counter sale.', reset: 'Back to automatic matching.', credit: 'Saved.' }[action]);
+  const settle = (action, body = {}) => run(async () => { await post('/lines/settle', { line_ids: ids, action, ...body }); onClose(); }, { counter: 'Marked as a counter sale.', reset: 'Back to automatic matching.', credit: 'Saved.' }[action]);
   const credit = () => run(async () => {
     const pair = { medicine_id: line.medicine_id, shop_id: line.shop_id, since: line.bill_date };
     const parts = shares.map((s) => (by === 'pct' ? { doctor_id: s.doctor_id, pct: Number(s.pct) } : { doctor_id: s.doctor_id, qty: Number(s.qty) }));
     if (always && (!split || by === 'pct')) await post('/review/always', { ...pair, ...(split ? { shares: parts } : { doctor_id: shares[0].doctor_id }) });
     // A line settled by hand earlier keeps its doctor through "always", so settle it as well.
-    if (!always || line.locked || (split && by !== 'pct')) await post('/lines/settle', { line_ids: [line.id], action: 'credit', shares: parts });
+    if (!always || line.locked || (split && by !== 'pct')) await post('/lines/settle', { line_ids: ids, action: 'credit', shares: parts });
     onClose();
   }, 'Saved.');
   /** Splitting starts with the likely doctors, sharing evenly. */
   const startSplit = () => {
-    const ids = [...new Set([shares[0].doctor_id, ...likely.map((f) => f.id)].filter(Boolean))];
-    while (ids.length < 2) ids.push('');
-    const p = evenPercents(ids.length);
+    const who = [...new Set([shares[0].doctor_id, ...likely.map((f) => f.id)].filter(Boolean))];
+    while (who.length < 2) who.push('');
+    const p = evenPercents(who.length);
     setBy('pct');
-    return ids.map((doctor_id, i) => ({ doctor_id, pct: p[i], qty: '' }));
+    return who.map((doctor_id, i) => ({ doctor_id, pct: p[i], qty: '' }));
   };
   const setShare = (i, patch) => setShares(shares.map((s, n) => (n === i ? { ...s, ...patch } : s)));
   const switchTo = (to) => { setBy(to); setShares(shares.map((s) => (to === 'qty' ? { ...s, qty: s.pct ? round2((line.qty * s.pct) / 100) : '' } : { ...s, pct: s.qty ? round2((s.qty * 100) / line.qty) : '' }))); };
   const putBack = (c) => run(async () => { await post('/review/suggestion', { medicine_id: line.medicine_id, shop_id: line.shop_id, doctor_id: c.id, action: 'reset' }); onClose(); }, `${c.name} is back among the suggestions.`);
-  return <Modal title={line.medicine} onClose={onClose} footer={<>
+  return <Modal title={line.ratio ? `Change ratio: ${line.medicine}` : line.medicine} onClose={onClose} footer={<>
     {line.locked ? <Button onClick={() => settle('reset')} busy={busy}>Match automatically again</Button> : null}
     <Button onClick={() => settle('counter')} busy={busy}>Counter sale, no doctor</Button>
     <Button kind="primary" busy={busy} disabled={shares.some((s) => !s.doctor_id || (split && !Number(s[by]))) || (split && given(shares, by) !== round2(whole))} onClick={credit}>Save</Button></>}>
-    <p className="sub" style={{ marginBottom: 14 }}>{number(line.qty)} units, {paise(line.amount)}. {line.status === 'review' ? 'More than one doctor has this medicine at this shop.' : REASONS[line.reason] ?? ''}</p>
+    <p className="sub" style={{ marginBottom: 14 }}>{line.shop && `At ${line.shop}. `}{number(line.qty)} units, {paise(line.amount)}{ids.length > 1 && `, on ${count(ids.length, 'bill line')}`}. {line.status === 'review' ? 'More than one doctor has this medicine at this shop.' : REASONS[line.reason] ?? ''}</p>
     {fits.length > 1 && !split && <div className="who"><Suggestions list={fits} chosen={[shares[0].doctor_id]} onPick={(id) => setShare(0, { doctor_id: id })} /></div>}
-    {split && <div className="by" role="radiogroup" aria-label="Split by">{[['pct', 'By percentage'], ['qty', 'By units']].map(([k, label]) => <button key={k} type="button" role="radio" className="pill" aria-checked={by === k} aria-pressed={by === k} onClick={() => by !== k && switchTo(k)}>{label}</button>)}</div>}
+    {split && !line.ids && <div className="by" role="radiogroup" aria-label="Split by">{[['pct', 'By percentage'], ['qty', 'By units']].map(([k, label]) => <button key={k} type="button" role="radio" className="pill" aria-checked={by === k} aria-pressed={by === k} onClick={() => by !== k && switchTo(k)}>{label}</button>)}</div>}
     {opts.data && shares.map((s, i) => <div key={i} className="split-row">
       <Picker options={opts.data.doctors} value={s.doctor_id} onPick={(id) => setShare(i, { doctor_id: id })} placeholder="Choose a doctor" />
       {split ? <input type="number" aria-label={by === 'pct' ? 'Percentage' : 'Units'} step="any" inputMode="decimal" value={s[by]} onChange={(e) => setShare(i, { [by]: e.target.value })} /> : <span className="sub">{number(line.qty)}</span>}
