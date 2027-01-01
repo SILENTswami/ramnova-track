@@ -42,7 +42,7 @@ export default function Guide() {
         <thead><tr><th>What</th><th>By hand</th><th>By Excel</th></tr></thead>
         <tbody>
           <tr><td><b>A doctor</b></td><td><Link to="/doctors">Doctors</Link> → Add doctor</td><td>Import Excel → Doctors</td></tr>
-          <tr><td><b>His medicines and shops</b></td><td><Link to="/assign">Assign medicines</Link>: choose the doctor, tick medicines and shops, Save</td><td>Import Excel → Assignments</td></tr>
+          <tr><td><b>Their medicines and shops</b></td><td><Link to="/assign">Assign medicines</Link>: choose the doctor, press Add medicines or Add shops, Save</td><td>Import Excel → Assignments</td></tr>
           <tr><td><b>A shop</b></td><td><Link to="/shops">Shops</Link> → Add shop</td><td>Import Excel → Shops (new shops are also added by the Bills import)</td></tr>
           <tr><td><b>A medicine</b></td><td><Link to="/medicines">Medicines</Link> → Add medicine</td><td>Import Excel → Medicines (also added by the Bills import)</td></tr>
           <tr><td><b>A bill</b></td><td><Link to="/bills/new">Bills → New bill</Link></td><td>Import Excel → Bills</td></tr>
@@ -59,7 +59,11 @@ export default function Guide() {
       <h3>Removing or stopping</h3>
       <ul>
         <li>Deleting a row in Excel does <b>not</b> delete anything. Remove things in the app.</li>
-        <li><b>Take a medicine or shop off a doctor:</b> Assign medicines → untick → Save. Choose <b>Stop from today</b> (earlier bills stay with him) or <b>Remove completely</b> (for mistakes).</li>
+        <li><b>A medicine is theirs at some shops but not others:</b> Assign medicines → the doctor → press the medicine. Every shop starts ticked; untick the shops where it isn’t theirs, then Save. <b>By shop</b> shows the same thing the other way round.</li>
+        <li><b>Two doctors have the same medicine at the same shop:</b> <Link to="/assign?tab=shared">Assign medicines → Shared medicines and ratios</Link>. Give it all to one doctor, or write a percentage for each, such as 40, 40 and 20. New bills follow it. The <b>Change</b> button on the doctor’s page does the same.</li>
+        <li><b>Take a medicine or shop off a doctor:</b> Assign medicines → the doctor → press it → <b>Take this medicine off</b> → Save. Choose <b>Stop from today</b> (earlier bills stay with them) or <b>Remove completely</b> (for mistakes).</li>
+        <li><b>Monthly target or start date:</b> Assign medicines → the doctor → press the medicine → <b>Monthly target and start date</b>.</li>
+        <li><b>Give a doctor the same as another:</b> Assign medicines → the doctor → Add medicines → <b>Or copy from another doctor</b>.</li>
         <li><b>A doctor who stopped:</b> edit him and untick Active. His links stop from today; past sales stay.</li>
         <li>Anything with sales recorded can’t be deleted, only made inactive, so past reports stay correct.</li>
       </ul>

@@ -10,7 +10,7 @@ const groupBy = (rows, key) => {
 
 /**
  * Works out the doctor again for bill lines, skipping any line a person has settled by hand.
- * Scope: { shopIds, medicineIds } (either matches), { pair: { shop_id, medicine_id } }, { billIds }, { importId } or { all: true }.
+ * Scope: { shopIds, medicineIds } (either matches), { pair: { shop_id, medicine_id } }, { pairs: [...] }, { billIds }, { importId } or { all: true }.
  */
 export async function rematch(db, scope) {
   const where = [];
@@ -19,7 +19,7 @@ export async function rematch(db, scope) {
   add('b.shop_id', scope.shopIds);
   add('l.medicine_id', scope.medicineIds);
   add('b.id', scope.billIds);
-  if (scope.pair) { where.push('(b.shop_id = ? AND l.medicine_id = ?)'); args.push(scope.pair.shop_id, scope.pair.medicine_id); }
+  for (const p of scope.pairs ?? (scope.pair ? [scope.pair] : [])) { where.push('(b.shop_id = ? AND l.medicine_id = ?)'); args.push(p.shop_id, p.medicine_id); }
   if (scope.importId) { where.push('b.import_id = ?'); args.push(scope.importId); }
   if (!where.length && !scope.all) return { checked: 0, changed: 0 };
 

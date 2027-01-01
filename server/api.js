@@ -47,6 +47,11 @@ function readEntity(kind, body, partial) {
  * The API over one database. `demo: true` makes the demo flavour: its own sign-in cookie, a ready-made demo
  * account full of sample data, and no password or people settings. The real flavour never holds sample data.
  */
+/** Who sold which medicine at which shop, as older sheets or the bills themselves say. Answers given in the app are left out. */
+const KNOWN_SALES = `SELECT x.shop_id, x.medicine_id, x.doctor_id id, d.name, SUM(x.qty) qty FROM (
+    SELECT b.shop_id, l.medicine_id, c.doctor_id, c.qty FROM credits c JOIN bill_lines l ON l.id=c.line_id JOIN bills b ON b.id=l.bill_id WHERE c.source='bill'
+    UNION ALL SELECT shop_id, medicine_id, doctor_id, qty FROM past_sales) x JOIN doctors d ON d.id=x.doctor_id GROUP BY 1, 2, 3 HAVING SUM(x.qty) > 0 ORDER BY qty DESC`;
+
 export function createApi(db, { setupCode, demo = false, demoAvailable = false } = {}) {
   const cookie = demo ? DEMO_COOKIE : COOKIE;
   const api = new Hono();
@@ -200,6 +205,13 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     medicineIds: (await db.all('SELECT medicine_id id FROM doctor_medicines WHERE doctor_id=?', [doctorId])).map((r) => r.id),
     shopIds: (await db.all('SELECT shop_id id FROM doctor_shops WHERE doctor_id=?', [doctorId])).map((r) => r.id),
   });
+  /** Rules a doctor out for one medicine at one shop, and forgets any saved answer there that names them. */
+  const ruleOut = (shop_id, medicine_id, doctor_id) => {
+    const row = [shop_id, medicine_id, doctor_id];
+    return [{ sql: 'DELETE FROM suggestion_edits WHERE shop_id=? AND medicine_id=? AND doctor_id=?', args: row }, insert('suggestion_edits', { shop_id, medicine_id, doctor_id, kind: 'removed' }),
+      { sql: 'DELETE FROM tie_rules WHERE shop_id=? AND medicine_id=? AND doctor_id=?', args: row },
+      { sql: 'DELETE FROM split_rules WHERE shop_id=?1 AND medicine_id=?2 AND EXISTS (SELECT 1 FROM split_rules x WHERE x.shop_id=?1 AND x.medicine_id=?2 AND x.doctor_id=?3)', args: row }];
+  };
   const uniqueName = async (kind, key, exceptId = '') => {
     const twin = await db.get(`SELECT name FROM ${kind} WHERE name_key=? AND id<>?`, [key, exceptId]);
     if (twin) throw new HttpError(409, `“${twin.name}” is already in the list. If this is a different ${ENTITIES[kind].one}, add something to the name, such as the area.`);
@@ -268,7 +280,14 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     const waiting = await db.get(`SELECT COUNT(*) n, SUM(l.amount) amount FROM bill_lines l JOIN bills b ON b.id=l.bill_id WHERE l.status='review'${p.sql}
       AND l.medicine_id IN (SELECT medicine_id FROM doctor_medicines WHERE doctor_id=?) AND b.shop_id IN (SELECT shop_id FROM doctor_shops WHERE doctor_id=?)`, [...p.args, id, id]);
     for (const m of medicines) m.target_total = m.target_qty && !m.end_date ? m.target_qty * monthCount(m.start_date) : null;
-    return c.json({ doctor, rep, medicines, shops, cells, months: months.reverse(), lines, waiting });
+    const off = await db.all("SELECT medicine_id, shop_id FROM suggestion_edits WHERE doctor_id=? AND kind='removed'", [id]);
+    return c.json({ doctor, rep, medicines, shops, cells, months: months.reverse(), lines, waiting, off });
+  });
+
+  /** What each shop has bought of each medicine, whoever it went to: in the period asked for, and every pair that has ever sold. */
+  api.get('/pairs', async (c) => {
+    const p = within(range(c)), sum = (col) => `SUM(CASE WHEN 1=1${p.sql} THEN l.${col} ELSE 0 END) ${col}`;
+    return c.json(await db.all(`SELECT l.medicine_id, b.shop_id, ${sum('qty')}, ${sum('amount')} FROM bill_lines l JOIN bills b ON b.id=l.bill_id GROUP BY 1, 2`, [...p.args, ...p.args]));
   });
 
   /** Other doctors who already hold the same medicine at the same shop: the bills there will need a decision. */
@@ -282,6 +301,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
   /**
    * Saves a doctor's full set of medicines and shops.
    * Anything left out is stopped from today, so earlier bills keep their credit; with `erase` it is removed as if never added.
+   * A medicine counts at every one of the doctor's shops. `pairs`, [{ medicine_id, shop_id, on }], switches it off or back on at single shops.
    */
   api.put('/doctors/:id/links', async (c) => {
     const id = c.req.param('id');
@@ -309,7 +329,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       for (const [otherId, old] of current) {
         if (wanted.has(otherId)) continue;
         if (body.erase) {
-          stmts.push({ sql: `DELETE FROM ${table} WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, { sql: `DELETE FROM tie_rules WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, dropSplits(id, col, otherId));
+          stmts.push({ sql: `DELETE FROM ${table} WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, { sql: `DELETE FROM tie_rules WHERE doctor_id=? AND ${col}=?`, args: [id, otherId] }, { sql: `DELETE FROM suggestion_edits WHERE doctor_id=? AND ${col}=? AND kind='removed'`, args: [id, otherId] }, dropSplits(id, col, otherId));
           touched[scopeKey].add(otherId);
         } else if (!old.end_date) {
           stmts.push({ sql: `UPDATE ${table} SET end_date=? WHERE doctor_id=? AND ${col}=?`, args: [today(), id, otherId] });
@@ -317,9 +337,17 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
         }
       }
     }
+    const pairs = Array.isArray(body.pairs) ? body.pairs : [];
+    if (pairs.length) {
+      const [meds, shops] = (await Promise.all(['medicines', 'shops'].map((t) => db.all(`SELECT id FROM ${t}`)))).map((rows) => new Set(rows.map((r) => r.id)));
+      for (const { medicine_id, shop_id, on } of pairs) {
+        if (!meds.has(medicine_id) || !shops.has(shop_id)) throw bad('One of those items no longer exists. Reload the page and try again.');
+        stmts.push(...(on ? [{ sql: "DELETE FROM suggestion_edits WHERE shop_id=? AND medicine_id=? AND doctor_id=? AND kind='removed'", args: [shop_id, medicine_id, id] }] : ruleOut(shop_id, medicine_id, id)));
+      }
+    }
     await db.batch(stmts);
-    const scope = { medicineIds: [...touched.medicineIds], shopIds: [...touched.shopIds] };
-    const { changed } = before && (scope.medicineIds.length || scope.shopIds.length) ? await rematch(db, scope) : { changed: 0 };
+    const scope = { medicineIds: [...touched.medicineIds], shopIds: [...touched.shopIds], pairs };
+    const { changed } = before && (scope.medicineIds.length || scope.shopIds.length || pairs.length) ? await rematch(db, scope) : { changed: 0 };
     return c.json({ ok: true, changed });
   });
 
@@ -499,10 +527,10 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
 
   /**
    * Always credit this medicine at this shop to one doctor (doctor_id), or share it between several (shares: [{ doctor_id, pct }]).
-   * Adds any missing assignment or link, and settles ties.
+   * Adds any missing assignment or link, and settles ties. With `include_hand`, lines whose doctor was chosen by hand follow it too.
    */
   api.post('/review/always', async (c) => {
-    const { medicine_id, shop_id, doctor_id, shares, since } = await c.req.json();
+    const { medicine_id, shop_id, doctor_id, shares, since, include_hand } = await c.req.json();
     await Promise.all([need('medicines', medicine_id ?? '', 'medicine'), need('shops', shop_id ?? '', 'shop')]);
     const parts = Array.isArray(shares) ? shares.map((s) => ({ doctor_id: s.doctor_id, pct: Number(s.pct) })) : [{ doctor_id, pct: 100 }];
     try { splitByPercent({ qty: 100, amount: 100 }, parts); } catch (e) { throw bad(e.message); }
@@ -517,8 +545,54 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       { sql: 'DELETE FROM tie_rules WHERE shop_id=? AND medicine_id=?', args: pair }, { sql: 'DELETE FROM split_rules WHERE shop_id=? AND medicine_id=?', args: pair },
       ...(parts.length === 1 ? [insert('tie_rules', { shop_id, medicine_id, doctor_id: parts[0].doctor_id })] : parts.map((p) => insert('split_rules', { shop_id, medicine_id, ...p }))),
     ];
+    if (include_hand) stmts.push({ sql: "UPDATE bill_lines SET locked=0 WHERE locked=1 AND status='matched' AND medicine_id=? AND bill_id IN (SELECT id FROM bills WHERE shop_id=?) AND id IN (SELECT line_id FROM credits WHERE source='manual')", args: [medicine_id, shop_id] });
     await db.batch(stmts);
     return c.json(await rematch(db, { shopIds: [shop_id], medicineIds: [medicine_id] }));
+  });
+
+  /** Forgets the saved answer for one medicine at one shop, so its lines wait for a decision again. Lines chosen by hand stay. */
+  api.post('/review/forget', async (c) => {
+    const { medicine_id, shop_id } = await c.req.json();
+    await Promise.all([need('medicines', medicine_id ?? '', 'medicine'), need('shops', shop_id ?? '', 'shop')]);
+    await db.batch(['tie_rules', 'split_rules'].map((t) => ({ sql: `DELETE FROM ${t} WHERE shop_id=? AND medicine_id=?`, args: [shop_id, medicine_id] })));
+    return c.json(await rematch(db, { pair: { shop_id, medicine_id } }));
+  });
+
+  /**
+   * Every medicine at a shop that two or more doctors have today, with the saved answer: one doctor, a split, or none yet (it asks each time).
+   * `doctor` keeps only the pairs that doctor is part of. Quantities are for the period asked for; `ever` says whether it has sold at all.
+   */
+  api.get('/shared', async (c) => {
+    const only = c.req.query('doctor') || null, p = within(range(c));
+    const sold = (sql, args) => db.all(`SELECT b.shop_id, l.medicine_id, SUM(l.qty) qty, SUM(l.amount) amount, SUM(l.status='matched' AND EXISTS (SELECT 1 FROM credits c WHERE c.line_id=l.id AND c.source='manual')) hand FROM bill_lines l JOIN bills b ON b.id=l.bill_id WHERE 1=1${sql} GROUP BY 1, 2`, args);
+    const [doctors, medicines, shops, dm, ds, edits, rules, splits, ever, period, known] = await Promise.all([
+      db.all('SELECT id, name FROM doctors'), db.all('SELECT id, name FROM medicines'), db.all('SELECT id, name, area, city FROM shops'),
+      db.all('SELECT doctor_id, medicine_id FROM doctor_medicines WHERE end_date IS NULL'), db.all('SELECT doctor_id, shop_id FROM doctor_shops WHERE end_date IS NULL'),
+      db.all('SELECT * FROM suggestion_edits'), db.all('SELECT * FROM tie_rules'), db.all('SELECT * FROM split_rules'), sold('', []), sold(p.sql, p.args), db.all(KNOWN_SALES),
+    ]);
+    const by = (rows, key) => { const map = new Map(); for (const r of rows) map.set(key(r), [...(map.get(key(r)) ?? []), r]); return map; };
+    const pairOf = (r) => `${r.medicine_id}|${r.shop_id}`;
+    const named = (rows) => new Map(rows.map((r) => [r.id, r]));
+    const doctor = named(doctors), medicine = named(medicines), shop = named(shops), medsOf = by(dm, (r) => r.doctor_id), edit = by(edits, pairOf), split = by(splits, pairOf), past = by(known, pairOf);
+    const one = new Map(rules.map((r) => [pairOf(r), r.doctor_id])), all = new Map(ever.map((r) => [pairOf(r), r])), now = new Map(period.map((r) => [pairOf(r), r]));
+    const fits = new Map();
+    for (const k of ds) for (const m of medsOf.get(k.doctor_id) ?? []) { const key = `${m.medicine_id}|${k.shop_id}`; if (!fits.has(key)) fits.set(key, new Set()); fits.get(key).add(k.doctor_id); }
+    const out = [];
+    for (const [key, set] of fits) {
+      for (const e of edit.get(key) ?? []) if (e.kind === 'removed') set.delete(e.doctor_id);
+      if (set.size) for (const e of edit.get(key) ?? []) if (e.kind === 'added') set.add(e.doctor_id);
+      if (set.size < 2 || (only && !set.has(only))) continue;
+      const [medicine_id, shop_id] = key.split('|'), s = shop.get(shop_id);
+      const parts = one.has(key) ? [{ id: one.get(key), pct: 100 }] : (split.get(key) ?? []).map((r) => ({ id: r.doctor_id, pct: r.pct }));
+      const sales = now.get(key);
+      out.push({
+        medicine_id, shop_id, medicine: medicine.get(medicine_id).name, shop: s.name, area: s.area, city: s.city, ever: all.has(key), hand: all.get(key)?.hand ?? 0, qty: sales?.qty ?? 0, amount: round2(sales?.amount ?? 0),
+        kind: !parts.length ? 'ask' : parts.some((x) => !set.has(x.id)) ? 'stopped' : parts.length === 1 ? 'one' : 'split',
+        parts: parts.map((x) => ({ ...x, name: doctor.get(x.id).name })).sort((a, b) => b.pct - a.pct),
+        doctors: [...set].map((id) => ({ id, name: doctor.get(id).name, here: (past.get(key) ?? []).find((x) => x.id === id)?.qty ?? 0 })).sort((a, b) => b.here - a.here || a.name.localeCompare(b.name)),
+      });
+    }
+    return c.json(out.sort((a, b) => b.ever - a.ever || b.amount - a.amount || a.medicine.localeCompare(b.medicine) || a.shop.localeCompare(b.shop)));
   });
 
   /** Changes who is suggested for one medicine at one shop. action: remove (wrong name), add (missing name) or reset (as if never changed). */
@@ -527,10 +601,8 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     await Promise.all([need('medicines', medicine_id ?? '', 'medicine'), need('shops', shop_id ?? '', 'shop'), need('doctors', doctor_id ?? '', 'doctor')]);
     const row = [shop_id, medicine_id, doctor_id];
     const stmts = [{ sql: 'DELETE FROM suggestion_edits WHERE shop_id=? AND medicine_id=? AND doctor_id=?', args: row }];
-    if (action === 'remove') {
-      stmts.push(insert('suggestion_edits', { shop_id, medicine_id, doctor_id, kind: 'removed' }), { sql: 'DELETE FROM tie_rules WHERE shop_id=? AND medicine_id=? AND doctor_id=?', args: row });
-      stmts.push({ sql: 'DELETE FROM split_rules WHERE shop_id=?1 AND medicine_id=?2 AND EXISTS (SELECT 1 FROM split_rules x WHERE x.shop_id=?1 AND x.medicine_id=?2 AND x.doctor_id=?3)', args: row });
-    } else if (action === 'add') stmts.push(insert('suggestion_edits', { shop_id, medicine_id, doctor_id, kind: 'added' }));
+    if (action === 'remove') stmts.push(...ruleOut(...row));
+    else if (action === 'add') stmts.push(insert('suggestion_edits', { shop_id, medicine_id, doctor_id, kind: 'added' }));
     else if (action !== 'reset') throw bad('Unknown action.');
     await db.batch(stmts);
     return c.json(await rematch(db, { pair: { shop_id, medicine_id } }));
@@ -548,9 +620,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       db.all('SELECT * FROM split_rules'),
       db.all(`SELECT l.id, l.bill_id, l.medicine_id, l.qty, l.amount, l.status, l.reason, l.locked, l.checked, b.bill_no, b.bill_date, b.shop_id, m.name medicine, s.name shop, s.area, s.city ${from} JOIN medicines m ON m.id=l.medicine_id JOIN shops s ON s.id=b.shop_id ${where} ORDER BY b.bill_date, b.bill_no`, p.args),
       db.all(`SELECT c.*, d.name ${from} JOIN credits c ON c.line_id=l.id JOIN doctors d ON d.id=c.doctor_id ${where}`, p.args),
-      db.all(`SELECT x.shop_id, x.medicine_id, x.doctor_id id, d.name, SUM(x.qty) qty FROM (
-          SELECT b.shop_id, l.medicine_id, c.doctor_id, c.qty FROM credits c JOIN bill_lines l ON l.id=c.line_id JOIN bills b ON b.id=l.bill_id WHERE c.source='bill'
-          UNION ALL SELECT shop_id, medicine_id, doctor_id, qty FROM past_sales) x JOIN doctors d ON d.id=x.doctor_id GROUP BY 1, 2, 3 HAVING SUM(x.qty) > 0 ORDER BY qty DESC`),
+      db.all(KNOWN_SALES),
     ]);
     const creditsOf = new Map(), pastOf = new Map(), groups = new Map();
     for (const x of credits) creditsOf.set(x.line_id, [...(creditsOf.get(x.line_id) ?? []), x]);

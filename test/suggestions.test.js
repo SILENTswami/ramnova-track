@@ -153,3 +153,72 @@ test('a ratio can be changed: for these lines, or for the saved split', async ()
   const [g] = await answers();
   assert.deepEqual([g.how, g.checked, g.doctors.map((d) => [d.name, d.pct, d.qty])], ['rule', false, [['Bob', 90, 27], ['Ann', 10, 3]]], 'the new ratio reaches the lines the old one settled, and needs a fresh tick');
 });
+test('shared medicines: lists who gets each, lets a ratio be set, and can go back to asking', async () => {
+  const list = async (q = '') => (await ok('GET', `/shared${q}`)).filter((r) => r.medicine_id === med && r.shop_id === shop);
+  const split = (...p) => p.map(([name, pct]) => ({ doctor_id: D[name], pct }));
+  const pair = { medicine_id: med, shop_id: shop };
+  await ok('POST', '/review/forget', pair);
+  let [r] = await list();
+  assert.deepEqual([r.kind, r.parts, r.ever], ['ask', [], true]);
+  assert.ok(r.doctors.length >= 2); assert.equal(r.doctors[0].name, 'Ann', 'whoever sold it here before comes first');
+  assert.equal((await list(`?doctor=${D.Ann}`)).length, 1);
+  assert.equal((await list(`?doctor=${D.Ann}&from=2020-01-01&to=2020-01-31`))[0].qty, 0, 'quantities follow the period');
+  assert.deepEqual((await ok('GET', '/shared')).filter((x) => x.medicine_id === other), [], 'a medicine nobody shares is not listed');
+
+  await ok('POST', '/review/always', { ...pair, shares: split(['Ann', 30], ['Bob', 25], ['Cat', 45]) });
+  [r] = await list();
+  assert.deepEqual([r.kind, r.parts.map((p) => [p.name, p.pct])], ['split', [['Cat', 45], ['Ann', 30], ['Bob', 25]]]);
+  const id = await bill(20); assert.deepEqual(shared(await lineOf(id)), { Ann: [6, 600], Bob: [5, 500], Cat: [9, 900] }, 'a new bill follows the ratio');
+
+  await ok('POST', '/lines/settle', { line_ids: [(await lineOf(id)).id], action: 'credit', shares: [{ doctor_id: D.Cat }] });
+  assert.equal((await list())[0].hand, 1);
+  await ok('POST', '/review/always', { ...pair, doctor_id: D.Ann });
+  assert.deepEqual(shared(await lineOf(id)), { Cat: [20, 2000] }, 'a row chosen by hand stays unless asked for');
+  await ok('POST', '/review/always', { ...pair, doctor_id: D.Ann, include_hand: true });
+  assert.deepEqual(shared(await lineOf(id)), { Ann: [20, 2000] });
+  [r] = await list(); assert.deepEqual([r.kind, r.hand, r.parts.map((p) => [p.name, p.pct])], ['one', 0, [['Ann', 100]]]);
+
+  assert.equal((await call('POST', '/review/always', { ...pair, shares: split(['Ann', 50], ['Bob', 40]) })).status, 400, 'must make 100');
+  await ok('POST', '/review/forget', pair);
+  assert.equal((await lineOf(id)).status, 'review');
+  assert.equal((await call('POST', '/review/forget', { medicine_id: 'x', shop_id: shop })).status >= 400, true);
+});
+test('shared medicines: a saved answer naming a doctor who was taken off is pointed out', async () => {
+  const pair = { medicine_id: med, shop_id: shop };
+  await ok('POST', '/review/always', { ...pair, doctor_id: D.Ann });
+  const keep = (await ok('GET', `/doctors/${D.Ann}`)).medicines.filter((m) => !m.end_date).map((m) => ({ id: m.medicine_id }));
+  await ok('PUT', `/doctors/${D.Ann}/links`, { medicines: keep, shops: [] });
+  const r = (await ok('GET', '/shared')).find((x) => x.medicine_id === med && x.shop_id === shop);
+  assert.deepEqual([r.kind, r.parts[0].name, r.doctors.some((d) => d.name === 'Ann')], ['stopped', 'Ann', false]);
+});
+test('a medicine can be switched off for a doctor at one shop, and back on', async () => {
+  const [x, y] = [(await ok('POST', '/medicines', { name: 'Med Three', rate: 100 })).id, (await ok('POST', '/medicines', { name: 'Med Four', rate: 100 })).id];
+  const eve = (await ok('POST', '/doctors', { name: 'Eve' })).id, fay = (await ok('POST', '/doctors', { name: 'Fay' })).id;
+  const put = (id, pairs, rest = {}) => ok('PUT', `/doctors/${id}/links`, { medicines: [{ id: x }, { id: y }], shops: [{ id: shop }, { id: far }], pairs, ...rest });
+  const tick = (medicine_id, shop_id, on) => ({ medicine_id, shop_id, on });
+  await put(eve, []);
+  const near = await bill(10, shop, x), away = await bill(20, far, x), four = await bill(5, shop, y);
+  const who = async (id) => { const l = await lineOf(id); return [l.status, ...l.credits.map((c) => c.name)]; };
+  assert.deepEqual([await who(near), await who(away)], [['matched', 'Eve'], ['matched', 'Eve']], 'a medicine counts at every shop to begin with');
+
+  assert.equal((await put(eve, [tick(x, shop, false)])).changed, 1);
+  assert.deepEqual([await who(near), await who(away), await who(four)], [['none'], ['matched', 'Eve'], ['matched', 'Eve']], 'only that medicine at that shop changes');
+  assert.deepEqual((await ok('GET', `/doctors/${eve}`)).off, [{ medicine_id: x, shop_id: shop }]);
+  assert.equal((await put(eve, [])).changed, 0, 'saving the lists again leaves it switched off');
+  assert.deepEqual(await who(near), ['none']);
+
+  await put(fay, []);
+  assert.deepEqual([await who(near), (await who(away))[0]], [['matched', 'Fay'], 'review'], 'it goes to the other doctor who has it there; elsewhere both fit');
+  const sharedAt = async () => (await ok('GET', `/shared?doctor=${eve}`)).filter((r) => r.medicine_id === x).map((r) => r.shop_id);
+  assert.deepEqual(await sharedAt(), [far]);
+  await ok('POST', '/review/always', { medicine_id: x, shop_id: far, shares: [{ doctor_id: eve, pct: 50 }, { doctor_id: fay, pct: 50 }] });
+  await put(eve, [tick(x, far, false), tick(x, shop, true)]);
+  assert.deepEqual([await who(far && away), (await who(near))[0]], [['matched', 'Fay'], 'review'], 'switching off ends a ratio that names them; switching on brings them back');
+
+  const sold = (await ok('GET', '/pairs?from=2020-01-01&to=2020-01-31')).find((r) => r.medicine_id === x && r.shop_id === far);
+  assert.equal(sold.qty, 0, 'sold at some time, not in this period');
+  assert.equal((await ok('GET', '/pairs')).find((r) => r.medicine_id === x && r.shop_id === far).qty, 20);
+  assert.equal((await call('PUT', `/doctors/${eve}/links`, { pairs: [tick('nope', far, false)] })).status, 400);
+  await put(eve, [], { medicines: [{ id: y }], erase: true });
+  assert.deepEqual((await ok('GET', `/doctors/${eve}`)).off, [], 'removing a medicine completely clears its switches');
+});
