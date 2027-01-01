@@ -122,7 +122,10 @@ test('checking answers: compared with past sales, ticked, and back again once th
   const answers = async () => (await ok('GET', '/review/answers')).filter((g) => g.medicine_id === med && g.shop_id === shop);
   await edit(D.Ann, 'reset'); await edit(D.Bob, 'reset');
   const ids = [await bill(10), await bill(20)], lines = []; for (const id of ids) lines.push((await lineOf(id)).id);
-  assert.deepEqual(await answers(), [], 'lines still waiting are not answers');
+  const [open] = await answers();
+  assert.deepEqual([open.by, open.how, open.verdict, open.checked, open.lines.length], ['nobody', 'review', 'open', false, 2], 'lines still waiting are listed too');
+  assert.equal((await call('POST', '/review/checked', { lines: open.lines.map(({ id, answer }) => ({ id, answer })) })).status, 400, 'but cannot be ticked without a doctor');
+  assert.equal((await ok('GET', '/review/answers')).reduce((t, g) => t + g.lines.length, 0), (await db.get('SELECT COUNT(*) n FROM bill_lines')).n, 'no entry is left out');
   await ok('POST', '/lines/settle', { line_ids: lines, action: 'credit', shares: [{ doctor_id: D.Bob }] });
   let [g, ...more] = await answers();
   assert.deepEqual([more.length, g.by, g.how, g.verdict, g.checked, g.qty, g.past.map((p) => [p.name, p.qty])], [0, 'you', 'manual', 'look', false, 30, [['Ann', 30]]], 'the answer itself is not taken as proof');
