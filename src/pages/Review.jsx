@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { address } from '../../shared/text.js';
 import { get, post, useApi } from '../api.js';
 import { count, date, number, rupees } from '../format.js';
 import { Button, Empty, Page, Picker, REASONS, Status, Wait, ask, useAction, usePeriod } from '../ui.jsx';
@@ -44,7 +45,7 @@ function Group({ g, tab, doctors, q }) {
   const why = tab === 'review' ? `${fits.map((c) => c.name).join(' and ')} both have it at this shop.` : REASONS[g.reason];
   return <div className="decide">
     <div className="head">
-      <div><h3><Link to={`/medicines/${g.medicine_id}`}>{g.medicine}</Link> at <Link to={`/shops/${g.shop_id}`}>{g.shop}</Link></h3><small>{why}</small></div>
+      <div><h3><Link to={`/medicines/${g.medicine_id}`}>{g.medicine}</Link> at <Link to={`/shops/${g.shop_id}`}>{g.shop}</Link></h3>{address(g) && <small>{address(g)}</small>}<small>{why}</small></div>
       <div><b>{rupees(g.amount)}</b><small>{count(g.lines, 'line')} · {number(g.qty)} units · {g.first_date === g.bill_date ? date(g.bill_date) : `${date(g.first_date)} to ${date(g.bill_date)}`}</small></div>
     </div>
     <div className="who">

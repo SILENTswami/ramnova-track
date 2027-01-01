@@ -100,3 +100,32 @@ test('medicine names match without pack size, never across strengths; doctor nam
   assert.equal(firstField('RAVI MOCKDOC SP01             SELF'), 'RAVI MOCKDOC SP01');
   assert.equal(firstField('GUNJAN SHUKLA'), 'GUNJAN SHUKLA');
 });
+
+// The December 2026 layout: no type column, but city, area, scheme, discount and net rate (made-up rows).
+const addressedExport = [
+  ['SOME DRUG AGENCY A-0'], ['HOSPITAL ROAD'], ['COMPANY WISE BILLNO  WISE SALE DEATILS'], ['From : 01-Dec-26  Upto : 30-Dec-26'],
+  ['COMPCODE', 'VNO', 'VDT', 'ACNO', 'CUST_NAME', 'CITY', 'AREA', 'ITEMC', 'ITEM_NAME', 'QTY', 'FQTY', 'SCH', 'BATCH', 'EXPIRY', 'MRP', 'PTR', 'DIS', 'PER UNIT RATE', 'TAXABLE'],
+  [128, 122, 46377, 8740, 'ANY MEDICAL', 'DEMO TOWN', 'B04', 2297, 'TESTOHEP TAB', 10, 0, '5+1', 'B1', '05/27', 205, 156.21, 7, -121.07, -1210.67],
+  [128, 17439, 46357, 8137, 'CITY MEDICAL', 'DEMO TOWN', 'EAST,WEST', 2171, 'TESTOCEF 300MG TAB', 20, 0, '9+1', 'B2', '07/28', 375, 285.72, 5, 244.29, 4885.85],
+  [128, 17440, 46357, 8138, 'TOWN MEDICAL', '', '', 2171, 'TESTOCEF 300MG TAB', 10, 0, '', 'B2', '07/28', 375, 285.72, 0, 285.72, 2857.2],
+  [128, 17440, 46357, 8138, 'TOWN MEDICAL', '', '', 2297, 'TESTOHEP TAB', 1, 0, '', 'B1', '05/27', 205, 100, 0, 100, 100],
+  [...Array(18).fill(null), 6632.38], [], ['Print Date & Time : 31-Dec-26  06:52:37'],
+];
+test('reads the newer export: city, area, scheme, discount, net rate, an unlabelled return and the total to check against', () => {
+  const head = findHeaderRow('bills', addressedExport);
+  const map = autoMap('bills', addressedExport[head]);
+  assert.equal(Object.keys(map).length, addressedExport[head].length, 'every column is recognised');
+  const { records, problems, total, read } = readRows('bills', addressedExport, map, head);
+  assert.deepEqual([problems, records.length, total, read], [[], 4, 6632.38, 6632.38]);
+  const [back, sale, bare, second] = records;
+  assert.deepEqual([back.bill_no, back.qty, back.amount, back.net_rate], ['SR-122', -10, -1210.67, 121.07], 'a minus amount is a return, kept apart from a sale with the same number');
+  assert.deepEqual([sale.city, sale.area, sale.scheme, sale.discount_pct, sale.net_rate, sale.amount], ['DEMO TOWN', 'EAST,WEST', '9+1', 5, 244.29, 4885.85]);
+  assert.deepEqual([bare.city, bare.area, bare.scheme], [null, null, null], 'a blank address is not borrowed from the bill above');
+  assert.deepEqual([second.city, second.area], [null, null], 'nor by the second medicine on that bill');
+});
+test('a scheme lowers the price only when no free units are listed', async () => {
+  const { lineAmount, schemeShare } = await import('../shared/text.js');
+  assert.equal(lineAmount({ qty: 20, rate: 285.72, discount_pct: 5, scheme: '9+1' }), 4885.81);
+  assert.equal(schemeShare('9+1', 2), 1);
+  for (const s of ['', null, 'NET', '0+1']) assert.equal(schemeShare(s, 0), 1);
+});

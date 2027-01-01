@@ -78,9 +78,15 @@ export async function openDb(url, authToken) {
   if (local && process.env.RXTRAIL_FOREIGN_KEYS === 'off') await client.execute('PRAGMA foreign_keys = OFF');
   await client.batch(SCHEMA, 'write');
   // Columns added after the first version. ALTER TABLE has no IF NOT EXISTS, so check first.
-  for (const [table, column] of [['shops', 'code'], ['medicines', 'code'], ['doctors', 'code']]) {
-    const cols = (await client.execute(`PRAGMA table_info(${table})`)).rows.map((r) => r.name);
-    if (!cols.includes(column)) await client.batch([`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`, `CREATE INDEX IF NOT EXISTS ix_${table}_${column} ON ${table}(${column})`], 'write');
+  for (const [table, columns] of Object.entries({
+    shops: [['code', 'TEXT', true], ['city', 'TEXT']], medicines: [['code', 'TEXT', true], ['company_code', 'TEXT']], doctors: [['code', 'TEXT', true]],
+    bill_lines: [['scheme', 'TEXT'], ['net_rate', 'REAL']],
+  })) {
+    const have = (await client.execute(`PRAGMA table_info(${table})`)).rows.map((r) => r.name);
+    const stmts = columns.filter(([name]) => !have.includes(name)).flatMap(([name, type, indexed]) => [
+      `ALTER TABLE ${table} ADD COLUMN ${name} ${type}`, ...(indexed ? [`CREATE INDEX IF NOT EXISTS ix_${table}_${name} ON ${table}(${name})`] : []),
+    ]);
+    if (stmts.length) await client.batch(stmts, 'write');
   }
   const plain = (r) => r.rows.map((row) => Object.fromEntries(r.columns.map((c) => [c, row[c]])));
   return {

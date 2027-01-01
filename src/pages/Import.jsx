@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { del, download, post, useApi } from '../api.js';
 import { KINDS, autoMap, findHeaderRow, readRows } from '../../shared/sheets.js';
 import { readWorkbook } from '../../shared/workbook.js';
-import { count, date, number, rupees, when } from '../format.js';
+import { count, date, number, paise, rupees, when } from '../format.js';
 import { Button, Empty, Field, Icon, Page, Section, Table, ask, toast, useAction, useApp } from '../ui.jsx';
 
 const ORDER = ['bills', 'assignments', 'medicines', 'shops', 'doctors'];
@@ -43,7 +43,7 @@ function Mapper({ kind, file, onDone }) {
   const [check, setCheck] = useState(null);
   const [done, setDone] = useState(null);
   const [busy, run] = useAction();
-  const { records, problems } = useMemo(() => readRows(kind, rows, map, head), [kind, rows, map, head]);
+  const { records, problems, total, read } = useMemo(() => readRows(kind, rows, map, head), [kind, rows, map, head]);
   const missing = fields.filter((f) => f.required && map[f.key] === undefined);
   const changeSheet = (i) => { const h = findHeaderRow(kind, file.sheets[i].rows); setSheetAt(i); setHead(h); setMap(autoMap(kind, file.sheets[i].rows[h] ?? [])); setCheck(null); };
   const changeHead = (h) => { setHead(h); setMap(autoMap(kind, rows[h] ?? [])); setCheck(null); };
@@ -67,6 +67,9 @@ function Mapper({ kind, file, onDone }) {
         <td className="hide">{map[f.key] !== undefined ? String(records[0]?.[f.key] ?? '–') : ''}</td>
       </tr>)}</tbody></table></div>
     </Section>
+    {total != null && records.length > 0 && (Math.abs(total - read) < 1
+      ? <p style={{ marginTop: 18 }}><span className="chip good">Total matches</span> The rows add up to {paise(read)}, the same as the sheet’s own total.</p>
+      : <div className="warnbox"><b>The total doesn’t match.</b> The sheet says {paise(total)}, but the rows that can be used add up to {paise(read)}. {problems.length ? 'The rows left out below may be the reason.' : 'Check that the Amount or Taxable Value column above is the right one.'}</div>)}
     {problems.length > 0 && <Section title={`${count(problems.length, 'row')} will be left out`} note="Fix them in the sheet and import it again; rows already imported are skipped."><ul className="plain-list">{problems.slice(0, 12).map((p) => <li key={p.row}><span>Row {p.row}</span><span>{p.message}</span></li>)}</ul>{problems.length > 12 && <p className="sub">and {problems.length - 12} more</p>}</Section>}
     <Section title="Before you import">
       {kind === 'bills' && <div style={{ display: 'grid', gap: 8, marginBottom: 16 }}>
@@ -76,7 +79,7 @@ function Mapper({ kind, file, onDone }) {
       </div>}
       {missing.length > 0 ? <p style={{ color: 'var(--red)' }}>Choose a column for {missing.map((f) => f.label).join(', ')}.</p>
         : !check ? <Button kind="primary" busy={busy} disabled={!records.length} onClick={() => send(true)}>Check {count(records.length, 'row')}</Button>
-          : <><Summary kind={kind} r={check} /><div className="actions" style={{ marginTop: 16 }}><Button kind="primary" busy={busy} disabled={!check.added && !check.updated} onClick={() => send(false)}>Import now</Button><Button onClick={() => setCheck(null)}>Back</Button></div></>}
+          : <><Summary kind={kind} r={check} /><div className="actions" style={{ marginTop: 16 }}><Button kind="primary" busy={busy} disabled={!check.added && !check.updated && !check.addressed && !check.detailed} onClick={() => send(false)}>Import now</Button><Button onClick={() => setCheck(null)}>Back</Button></div></>}
     </Section>
   </>;
 }
@@ -85,8 +88,12 @@ const List = ({ title, items }) => (items?.length ? <details style={{ marginTop:
 
 function Summary({ kind, r }) {
   return <div>
-    {kind === 'bills' ? <p><b>{count(r.added, 'new bill')}</b> with {count(r.lines, 'medicine line')}, worth {rupees(r.total)}{r.from && `, dated ${date(r.from)} to ${date(r.to)}`}.{r.alreadyThere ? ` ${count(r.alreadyThere, 'bill')} ${r.updated ? 'will be replaced' : 'are already entered and will be skipped'}.` : ''}{r.skippedRows ? ` ${count(r.skippedRows, 'row')} left out for unknown names.` : ''}</p>
+    {kind === 'bills' ? <p><b>{count(r.added, 'new bill')}</b> with {count(r.lines, 'medicine line')}, worth {rupees(r.total)}{r.from && `, dated ${date(r.from)} to ${date(r.to)}`}.{r.alreadyThere ? ` ${count(r.alreadyThere, 'bill')} ${r.updated ? 'will be replaced' : 'are already entered and will not be added again'}.` : ''}{r.skippedRows ? ` ${count(r.skippedRows, 'row')} left out for unknown names.` : ''}</p>
       : <p><b>{count(r.added, 'new')}</b>, {number(r.updated)} updated{r.repeated ? `, ${number(r.repeated)} repeated rows joined` : ''}.</p>}
+    {r.returns > 0 && <p style={{ marginTop: 8 }}>That includes {count(r.returns, 'returned line')}, taking off {rupees(-r.returnsTotal)}.</p>}
+    {r.addressed > 0 && <p style={{ marginTop: 8 }}>{count(r.addressed, 'shop')} already in your list will get {r.addressed === 1 ? 'its' : 'their'} city and area from this sheet. Addresses you typed in stay.</p>}
+    {r.detailed > 0 && <p style={{ marginTop: 8 }}>{count(r.detailed, 'line')} on bills already entered will get {r.detailed === 1 ? 'its' : 'their'} missing scheme, discount or net rate. Amounts and doctors don’t change.</p>}
+    {r.split?.length > 0 && <div className="warnbox"><b>Two shops have the same name.</b> Their account numbers differ, so they are kept apart. Link doctors to the new one if they have any there.<ul>{r.split.map((s) => <li key={s.as}>{s.name}: {s.codes.join(' and ')}. The second is saved as “{s.as}”.</li>)}</ul></div>}
     {r.learned && (r.learned.medicines + r.learned.shops + r.learned.rules > 0) && <p style={{ marginTop: 8 }}>From the Doctor column: {count(r.learned.medicines, 'new medicine link')}, {count(r.learned.shops, 'new shop link')} and {count(r.learned.rules, 'new “always” rule')}.</p>}
     <List title="New shops" items={r.newShops} /><List title="New medicines" items={r.newMedicines} /><List title="New doctors" items={r.newDoctors} /><List title="New reps" items={r.newReps} />
     <List title="Doctor names on the bills that aren’t in your doctor list. These lines are matched by assignments instead" items={r.unknownDoctors} />
@@ -98,7 +105,7 @@ function Result({ kind, r, onDone }) {
   const o = r.outcome ?? {};
   return <div className="empty" style={{ textAlign: 'left' }}>
     <h3>Imported.</h3>
-    {kind === 'bills' ? <><p style={{ margin: '4px 0 0' }}>{count(r.added + r.updated, 'bill')} saved. Of the medicine lines, traced to a doctor: {number(o.matched ?? 0)}, waiting for your decision: {number(o.review ?? 0)}, no doctor yet: {number(o.none ?? 0)}.{o.counter ? ` ${count(o.counter, 'line was', 'lines were')} marked OTC on the sheet, so no doctor gets ${o.counter === 1 ? 'it' : 'them'}.` : ''}{r.learned && r.learned.medicines + r.learned.shops + r.learned.rules > 0 ? ` It learned ${count(r.learned.medicines + r.learned.shops, 'new link')} and ${count(r.learned.rules, 'rule')}${r.rematched ? `, which updated ${count(r.rematched, 'other bill line')}` : ''}.` : ''}</p>
+    {kind === 'bills' ? <><p style={{ margin: '4px 0 0' }}>{count(r.added + r.updated, 'bill')} saved.{r.addressed ? ` ${count(r.addressed, 'shop')} got an address.` : ''}{r.detailed ? ` ${count(r.detailed, 'line')} on earlier bills got missing details.` : ''}{r.added + r.updated > 0 && <> Of the medicine lines, traced to a doctor: {number(o.matched ?? 0)}, waiting for your decision: {number(o.review ?? 0)}, no doctor yet: {number(o.none ?? 0)}.{o.counter ? ` ${count(o.counter, 'line was', 'lines were')} marked OTC on the sheet, so no doctor gets ${o.counter === 1 ? 'it' : 'them'}.` : ''}</>}{r.learned && r.learned.medicines + r.learned.shops + r.learned.rules > 0 ? ` It learned ${count(r.learned.medicines + r.learned.shops, 'new link')} and ${count(r.learned.rules, 'rule')}${r.rematched ? `, which updated ${count(r.rematched, 'other bill line')}` : ''}.` : ''}</p>
       <div className="actions">{o.review ? <Link className="btn primary" to="/decide">Decide {count(o.review, 'line')}</Link> : null}{o.none ? <Link className="btn" to="/decide?tab=none">See lines with no doctor</Link> : null}<Link className="btn" to="/bills">See bills</Link><Button onClick={onDone}>Import another file</Button></div></>
       : <><p style={{ margin: '4px 0 0' }}>{count(r.added, 'new record')} added and {number(r.updated)} updated.{r.rematched ? ` ${count(r.rematched, 'bill line')} matched again.` : ''}</p><div className="actions"><Link className="btn primary" to={kind === 'assignments' ? '/doctors' : `/${kind}`}>See {kind === 'assignments' ? 'doctors' : KINDS[kind].label.toLowerCase()}</Link><Button onClick={onDone}>Import another file</Button></div></>}
   </div>;

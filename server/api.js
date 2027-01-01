@@ -1,13 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { KINDS } from '../shared/sheets.js';
-import { cleanName, lineAmount, nameKey, round2 } from '../shared/text.js';
+import { address, cleanName, editedAmount, nameKey, round2, samePrice } from '../shared/text.js';
 import { activeOn, splitLine } from '../shared/match.js';
 import { HttpError, bad, deleteBills, insert, newId, now, today, update } from './db.js';
 import { COOKIE, DEMO_COOKIE, checkPassword, createUser, currentUser, hashPassword, login, logout, startSession } from './auth.js';
 import { rematch } from './rematch.js';
 import { runImport } from './importer.js';
-import { OUTSTANDING, REPORTS, monthsIn, runReport, within } from './reports.js';
+import { COMPANY, FILTERS, OUTSTANDING, REPORTS, monthsIn, narrowed, runReport, within } from './reports.js';
 import { template, workbook } from './excel.js';
 import { loadSample } from './sample.js';
 
@@ -27,7 +27,7 @@ const read = {
 };
 const ENTITIES = {
   doctors: { one: 'doctor', prefix: 'doc', fields: { name: ['name', 'Doctor name'], code: ['text', 'Code'], speciality: ['text', 'Speciality'], area: ['text', 'Area'], phone: ['text', 'Phone'], rep_id: ['text', 'Rep'], notes: ['text', 'Notes'], active: ['bool'] } },
-  shops: { one: 'shop', prefix: 'shp', fields: { name: ['name', 'Shop name'], code: ['text', 'Code'], area: ['text', 'Area'], contact: ['text', 'Contact person'], phone: ['text', 'Phone'], gstin: ['text', 'GSTIN'], opening_balance: ['number', 'Opening balance'], notes: ['text', 'Notes'], active: ['bool'] } },
+  shops: { one: 'shop', prefix: 'shp', fields: { name: ['name', 'Shop name'], code: ['text', 'Code'], city: ['text', 'City'], area: ['text', 'Area'], contact: ['text', 'Contact person'], phone: ['text', 'Phone'], gstin: ['text', 'GSTIN'], opening_balance: ['number', 'Opening balance'], notes: ['text', 'Notes'], active: ['bool'] } },
   medicines: { one: 'medicine', prefix: 'med', fields: { name: ['name', 'Medicine name'], code: ['text', 'Code'], company: ['text', 'Company'], category: ['text', 'Category'], mrp: ['positive', 'MRP'], rate: ['positive', 'Rate'], cost: ['positive', 'Cost'], gst_pct: ['percent', 'GST %'], rep_pct: ['percent', 'Rep incentive %'], active: ['bool'] } },
   reps: { one: 'rep', prefix: 'rep', fields: { name: ['name', 'Rep name'], phone: ['text', 'Phone'], area: ['text', 'Area'], notes: ['text', 'Notes'], active: ['bool'] } },
 };
@@ -137,6 +137,8 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     for (const d of [from, to]) if (d && !isDate(d)) throw bad('That date range isn’t valid.');
     return { from: from || null, to: to || null };
   };
+  /** The dates plus any filters in the address, e.g. ?from=…&city=…&scheme=9%2B1. */
+  const filters = (c) => ({ ...range(c), ...Object.fromEntries(FILTERS.map((k) => [k, c.req.query(k)?.trim() || null])) });
   const need = async (table, id, what) => { const row = await db.get(`SELECT * FROM ${table} WHERE id=?`, [id]); if (!row) throw new HttpError(404, `That ${what} no longer exists.`); return row; };
 
   /* ---------- dashboard ---------- */
@@ -171,11 +173,14 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
 
   /* ---------- names for pickers ---------- */
   api.get('/options', async (c) => {
-    const [doctors, shops, medicines, reps] = await Promise.all([
-      db.all('SELECT id, name, area, active FROM doctors ORDER BY name'), db.all('SELECT id, name, area, active FROM shops ORDER BY name'),
+    const [doctors, shops, medicines, reps, companies, schemes] = await Promise.all([
+      db.all('SELECT id, name, area, active FROM doctors ORDER BY name'), db.all('SELECT id, name, code, city, area, active FROM shops ORDER BY name'),
       db.all('SELECT id, name, company, mrp, rate, gst_pct, active FROM medicines ORDER BY name'), db.all('SELECT id, name, active FROM reps ORDER BY name'),
+      db.all(`SELECT DISTINCT ${COMPANY} name FROM medicines WHERE ${COMPANY} IS NOT NULL ORDER BY 1`), db.all("SELECT DISTINCT scheme name FROM bill_lines WHERE COALESCE(scheme,'')<>'' ORDER BY 1"),
     ]);
-    return c.json({ doctors, shops, medicines, reps });
+    // Two shops can share a name, so the picker also shows, and finds by, the address and the account number.
+    for (const s of shops) s.sub = [address(s), s.code].filter(Boolean).join(' · ');
+    return c.json({ doctors, shops, medicines, reps, companies: companies.map((r) => r.name), schemes: schemes.map((r) => r.name) });
   });
 
   /* ---------- doctors, shops, medicines, reps ---------- */
@@ -337,7 +342,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     const [doctors, shops, totals] = await Promise.all([
       db.all(`SELECT d.id, d.name, d.area, a.target_qty, a.start_date, a.end_date, COALESCE(x.qty,0) qty, COALESCE(x.amount,0) amount FROM doctor_medicines a JOIN doctors d ON d.id=a.doctor_id
         LEFT JOIN (SELECT c.doctor_id, SUM(c.qty) qty, SUM(c.amount) amount FROM credits c JOIN bill_lines l ON l.id=c.line_id JOIN bills b ON b.id=l.bill_id WHERE l.medicine_id=?${p.sql} GROUP BY 1) x ON x.doctor_id=d.id WHERE a.medicine_id=? ORDER BY amount DESC, d.name`, [id, ...p.args, id]),
-      db.all(`SELECT s.id, s.name, s.area, SUM(l.qty) qty, SUM(l.amount) amount, SUM(CASE WHEN l.status='matched' THEN l.qty ELSE 0 END) credited, MAX(b.bill_date) last FROM bill_lines l JOIN bills b ON b.id=l.bill_id JOIN shops s ON s.id=b.shop_id WHERE l.medicine_id=?${p.sql} GROUP BY s.id ORDER BY amount DESC`, [id, ...p.args]),
+      db.all(`SELECT s.id, s.name, s.area, s.city, SUM(l.qty) qty, SUM(l.amount) amount, SUM(CASE WHEN l.status='matched' THEN l.qty ELSE 0 END) credited, MAX(b.bill_date) last FROM bill_lines l JOIN bills b ON b.id=l.bill_id JOIN shops s ON s.id=b.shop_id WHERE l.medicine_id=?${p.sql} GROUP BY s.id ORDER BY amount DESC`, [id, ...p.args]),
       db.get(`SELECT COALESCE(SUM(l.qty),0) qty, COALESCE(SUM(l.free),0) free, COALESCE(SUM(l.amount),0) amount, COALESCE(SUM(CASE WHEN l.status='matched' THEN l.amount ELSE 0 END),0) credited FROM bill_lines l JOIN bills b ON b.id=l.bill_id WHERE l.medicine_id=?${p.sql}`, [id, ...p.args]),
     ]);
     return c.json({ medicine, doctors, shops, totals });
@@ -352,8 +357,8 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
 
   /* ---------- bills ---------- */
   api.get('/bills', async (c) => {
-    const p = within(range(c));
-    return c.json(await db.all(`SELECT b.id, b.bill_no, b.bill_date, b.total, s.name shop, s.area, COUNT(l.id) lines, COALESCE(SUM(l.status='matched'),0) matched, COALESCE(SUM(l.status='review'),0) review, COALESCE(SUM(l.status='none'),0) none,
+    const p = narrowed(filters(c), { wholeBills: true });
+    return c.json(await db.all(`SELECT b.id, b.bill_no, b.bill_date, b.total, b.shop_id, s.name shop, s.code, s.area, s.city, COUNT(l.id) lines, COALESCE(SUM(l.status='matched'),0) matched, COALESCE(SUM(l.status='review'),0) review, COALESCE(SUM(l.status='none'),0) none,
         (SELECT GROUP_CONCAT(name, ', ') FROM (SELECT DISTINCT d.name FROM credits c JOIN bill_lines x ON x.id=c.line_id JOIN doctors d ON d.id=c.doctor_id WHERE x.bill_id=b.id)) doctors
       FROM bills b JOIN shops s ON s.id=b.shop_id LEFT JOIN bill_lines l ON l.bill_id=b.id WHERE 1=1${p.sql} GROUP BY b.id ORDER BY b.bill_date DESC, b.created_at DESC, b.bill_no DESC`, p.args));
   });
@@ -371,13 +376,13 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
   };
   api.get('/bills/:id', async (c) => {
     const id = c.req.param('id');
-    const bill = await db.get('SELECT b.*, s.name shop, s.area, s.phone, i.filename FROM bills b JOIN shops s ON s.id=b.shop_id LEFT JOIN imports i ON i.id=b.import_id WHERE b.id=?', [id]);
+    const bill = await db.get('SELECT b.*, s.name shop, s.code shop_code, s.area, s.city, s.phone, i.filename FROM bills b JOIN shops s ON s.id=b.shop_id LEFT JOIN imports i ON i.id=b.import_id WHERE b.id=?', [id]);
     if (!bill) throw new HttpError(404, 'That bill no longer exists.');
     const lines = await db.all('SELECT l.*, m.name medicine, m.company, b.shop_id, b.bill_date FROM bill_lines l JOIN medicines m ON m.id=l.medicine_id JOIN bills b ON b.id=l.bill_id WHERE l.bill_id=? ORDER BY l.pos', [id]);
     return c.json({ ...bill, lines: await withCandidates(lines) });
   });
 
-  async function readBill(body, exceptId = '') {
+  async function readBill(body, exceptId = '', saved = new Map()) {
     const bill = { bill_no: read.text(body.bill_no, 'Bill number'), bill_date: read.date(body.bill_date, 'Bill date'), shop_id: body.shop_id, notes: read.text(body.notes, 'Notes') };
     if (!bill.bill_no) throw bad('Enter the bill number.');
     if (!bill.bill_date) throw bad('Enter the bill date.');
@@ -395,10 +400,13 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       const row = {
         medicine_id: l.medicine_id, pos: i, batch: read.text(l.batch, 'Batch'), expiry: read.text(l.expiry, 'Expiry'), qty, free: read.positive(l.free, `${at}: free quantity`) ?? 0,
         mrp: read.positive(l.mrp, `${at}: MRP`), rate: read.positive(l.rate, `${at}: rate`), discount_pct: read.percent(l.discount_pct, `${at}: discount`), gst_pct: read.percent(l.gst_pct, `${at}: GST`),
+        scheme: read.text(l.scheme, 'Scheme'),
       };
       if (row.rate == null) throw bad(`${at}: enter the rate.`);
       if (l.doctor_id && !docs.has(l.doctor_id)) throw bad(`${at}: that doctor no longer exists.`);
-      return { row: { ...row, amount: lineAmount(row) }, id: l.id, doctor_id: l.doctor_id || null };
+      const before = saved.get(l.id);
+      row.net_rate = before && samePrice(row, before) ? before.net_rate : null;
+      return { row: { ...row, amount: editedAmount(row, before) }, id: l.id, doctor_id: l.doctor_id || null };
     });
     bill.total = round2(lines.reduce((t, l) => t + l.row.amount, 0));
     return { bill, lines };
@@ -419,8 +427,8 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
   api.put('/bills/:id', async (c) => {
     const id = c.req.param('id');
     await need('bills', id, 'bill');
-    const { bill, lines } = await readBill(await c.req.json(), id);
     const old = new Map((await db.all('SELECT * FROM bill_lines WHERE bill_id=?', [id])).map((l) => [l.id, l]));
+    const { bill, lines } = await readBill(await c.req.json(), id, old);
     const oldCredits = await db.all('SELECT c.* FROM credits c JOIN bill_lines l ON l.id=c.line_id WHERE l.bill_id=?', [id]);
     const stmts = [update('bills', id, bill)];
     for (const line of lines) {
@@ -453,7 +461,7 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
     const p = within(range(c));
     const base = `FROM bill_lines l JOIN bills b ON b.id=l.bill_id JOIN medicines m ON m.id=l.medicine_id JOIN shops s ON s.id=b.shop_id WHERE l.status=?${p.sql}`;
     // Same medicine, same shop, same reason is one decision, however many bills it appears on.
-    const groups = await db.all(`SELECT l.medicine_id, b.shop_id, l.reason, m.name medicine, m.company, s.name shop, s.area, COUNT(*) lines, SUM(l.qty) qty, SUM(l.amount) amount, MAX(b.bill_date) bill_date, MIN(b.bill_date) first_date, MIN(l.id) id ${base} GROUP BY l.medicine_id, b.shop_id, l.reason ORDER BY amount DESC LIMIT 100`, [status, ...p.args]);
+    const groups = await db.all(`SELECT l.medicine_id, b.shop_id, l.reason, m.name medicine, m.company, s.name shop, s.area, s.city, COUNT(*) lines, SUM(l.qty) qty, SUM(l.amount) amount, MAX(b.bill_date) bill_date, MIN(b.bill_date) first_date, MIN(l.id) id ${base} GROUP BY l.medicine_id, b.shop_id, l.reason ORDER BY amount DESC LIMIT 100`, [status, ...p.args]);
     const total = await db.get(`SELECT COUNT(*) lines, COALESCE(SUM(l.amount),0) amount, COUNT(DISTINCT l.medicine_id || b.shop_id || COALESCE(l.reason,'')) groups ${base}`, [status, ...p.args]);
     return c.json({ total, groups: (await withCandidates(groups)).map(({ credits, ...g }) => g) });
   });
@@ -535,11 +543,11 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
 
   /* ---------- reports and Excel out ---------- */
   api.get('/reports', (c) => c.json(Object.entries(REPORTS).map(([key, r]) => ({ key, title: r.title, about: r.about }))));
-  api.get('/reports/:name', async (c) => { const r = await runReport(db, c.req.param('name'), range(c)); if (!r) throw new HttpError(404, 'No such report.'); return c.json(r); });
+  api.get('/reports/:name', async (c) => { const r = await runReport(db, c.req.param('name'), filters(c)); if (!r) throw new HttpError(404, 'No such report.'); return c.json(r); });
   const send = (c, buffer, filename) => c.body(buffer, 200, { 'Content-Type': XLSX, 'Content-Disposition': `attachment; filename="${filename}.xlsx"` });
   const spell = ({ from, to }) => (from || to ? `${from ?? 'start'} to ${to ?? today()}` : `up to ${today()}`);
   api.get('/excel/report/:name', async (c) => {
-    const r = await runReport(db, c.req.param('name'), range(c));
+    const r = await runReport(db, c.req.param('name'), filters(c));
     if (!r) throw new HttpError(404, 'No such report.');
     return send(c, await workbook([{ name: r.title, columns: r.columns, rows: r.rows, totals: r.totals }]), `${r.title} ${spell(range(c))}`.replace(/[^\w ,-]/g, ''));
   });
@@ -554,12 +562,12 @@ export function createApi(db, { setupCode, demo = false, demoAvailable = false }
       ...(await db.all('SELECT d.name doctor, m.name medicine, a.target_qty, a.start_date FROM doctor_medicines a JOIN doctors d ON d.id=a.doctor_id JOIN medicines m ON m.id=a.medicine_id WHERE a.end_date IS NULL ORDER BY d.name, m.name')),
       ...(await db.all('SELECT d.name doctor, s.name shop, a.start_date FROM doctor_shops a JOIN doctors d ON d.id=a.doctor_id JOIN shops s ON s.id=a.shop_id WHERE a.end_date IS NULL ORDER BY d.name, s.name')),
     ],
-    bills: (r) => { const p = within(r); return db.all(`SELECT b.bill_no, b.bill_date, s.name shop, s.code shop_code, s.area, m.name medicine, m.code medicine_code, m.company, l.batch, l.expiry, l.qty, l.free, l.mrp, l.rate, l.discount_pct, l.gst_pct, l.amount,
+    bills: (r) => { const p = narrowed(r); return db.all(`SELECT b.bill_no, b.bill_date, s.name shop, s.code shop_code, s.city, s.area, m.name medicine, m.code medicine_code, m.company, m.company_code, l.batch, l.expiry, l.qty, l.free, l.scheme, l.mrp, l.rate, l.discount_pct, l.net_rate, l.gst_pct, l.amount,
         CASE l.status WHEN 'counter' THEN 'OTC' ELSE (SELECT d.name FROM credits c JOIN doctors d ON d.id=c.doctor_id WHERE c.line_id=l.id AND (SELECT COUNT(*) FROM credits z WHERE z.line_id=l.id)=1) END doctor
       FROM bill_lines l JOIN bills b ON b.id=l.bill_id JOIN shops s ON s.id=b.shop_id JOIN medicines m ON m.id=l.medicine_id WHERE 1=1${p.sql} ORDER BY b.bill_date DESC, b.bill_no, l.pos`, p.args); },
   };
   const dataSheet = async (kind, r) => ({ name: KINDS[kind].label, columns: KINDS[kind].fields.map((f) => ({ key: f.key, label: f.label, type: f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text' })), rows: await DATA[kind](r) });
-  api.get('/excel/data/:kind', async (c) => { const kind = c.req.param('kind'); if (!Object.hasOwn(DATA, kind)) throw new HttpError(404, 'No such list.'); return send(c, await workbook([await dataSheet(kind, range(c))]), `${KINDS[kind].label} ${today()}`); });
+  api.get('/excel/data/:kind', async (c) => { const kind = c.req.param('kind'); if (!Object.hasOwn(DATA, kind)) throw new HttpError(404, 'No such list.'); return send(c, await workbook([await dataSheet(kind, filters(c))]), `${KINDS[kind].label} ${today()}`); });
   api.get('/excel/backup', async (c) => {
     ownerOnly(c);
     const sheets = [];

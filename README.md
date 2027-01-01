@@ -30,7 +30,11 @@ Assigning a medicine later re-checks bills already entered. Taking a medicine of
 
 ## Excel
 
-**Import Excel** reads `.xlsx`, `.xls`, `.csv` and `.xml`. It finds the heading row under any title lines and recognises common headings (Inv No, Party Name, Item Name, TR, Net Amt, Prescriber…). It fills down blank bill number, date and shop cells, skips total rows and reads dates day first. You see a check before anything is saved, and a bill import can be undone.
+**Import Excel** reads `.xlsx`, `.xls`, `.csv` and `.xml`. It finds the heading row under any title lines and recognises common headings (Inv No, Party Name, City, Area, Item Name, TR, SCH, Net Amt, Prescriber…). It fills down blank bill number, date and shop cells, skips total rows and reads dates day first. You see a check before anything is saved, including whether the rows add up to the sheet's own total, and a bill import can be undone.
+
+The billing software's "company wise bill no wise sale" export is read whole: city, area, scheme (`9+1`), discount and net rate are kept with each line. A minus amount is a return, saved as `SR-<number>`. Shops with the same name but different account numbers stay separate. Importing a sheet again adds missing addresses and details to bills already entered, without changing amounts or doctors.
+
+Bills and Reports can be filtered by shop, city, area, medicine, scheme, company, and sales or returns; the filters are in the page address and apply to the Excel download.
 
 Each import page can download a blank format. Every list and report downloads as a formatted Excel sheet in the same columns, so a sheet can be edited and imported back.
 

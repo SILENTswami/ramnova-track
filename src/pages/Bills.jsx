@@ -1,26 +1,36 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { del, download, post, put, useApi } from '../api.js';
-import { lineAmount } from '../../shared/text.js';
+import { address, editedAmount } from '../../shared/text.js';
+import { FilterBar, useFilters } from '../filters.jsx';
 import { count, date, number, paise, rupees } from '../format.js';
-import { Button, Empty, Field, Figures, Icon, Input, Modal, Page, Picker, REASONS, Section, Status, Table, Wait, ask, toast, useAction, useApp, usePeriod } from '../ui.jsx';
+import { Button, Empty, Field, Figures, Icon, Input, Modal, Page, Picker, REASONS, Section, Status, Table, Wait, ask, toast, useAction, useApp } from '../ui.jsx';
 
 export function Bills() {
-  const period = usePeriod();
-  const state = useApi(`/bills${period}`);
+  const f = useFilters();
+  const state = useApi(`/bills${f.query}`);
   const [show, setShow] = useState('all');
   const pick = { all: () => true, review: (b) => b.review > 0, none: (b) => b.none > 0 };
   const cols = [
     { key: 'bill_date', label: 'Date', render: (r) => date(r.bill_date) }, { key: 'bill_no', label: 'Bill', render: (r) => <Link to={`/bills/${r.id}`}>{r.bill_no}</Link> },
-    { key: 'shop', label: 'Shop', render: (r) => <>{r.shop}{r.area && <small>{r.area}</small>}</> }, { key: 'doctors', label: 'Prescribed by', hide: true, render: (r) => r.doctors || '–' },
+    { key: 'shop', label: 'Shop', render: (r) => <>{r.shop}{address(r) && <small>{address(r)}</small>}</> }, { key: 'doctors', label: 'Prescribed by', hide: true, render: (r) => r.doctors || '–' },
     { key: 'state', label: 'Doctors', nosort: true, render: (r) => (r.review ? <span className="chip warn">{r.review} to decide</span> : r.none ? <span className="chip">{r.none} of {r.lines} without</span> : <span className="chip good">All traced</span>) },
-    { key: 'total', label: 'Amount', num: true, render: (r) => rupees(r.total) },
+    { key: 'total', label: 'Amount', num: true, render: (r) => <>{rupees(r.total)}{r.total < 0 && <small>Return</small>}</> },
   ];
-  return <Page title="Bills" actions={<><Button icon="download" onClick={() => download(`/excel/data/bills${period}`)}>Download Excel</Button><Link className="btn" to="/import?kind=bills">Import Excel</Link><Link className="btn primary" to="/bills/new"><Icon name="plus" size={16} />New bill</Link></>}>
-    <Wait state={state}>{(rows) => <Table rows={rows.filter(pick[show])} columns={cols} search placeholder="Find a bill, shop or doctor" sort={{ key: 'bill_date', desc: true }}
+  return <Page title="Bills" actions={<><Button icon="download" onClick={() => download(`/excel/data/bills${f.query}`)}>Download Excel</Button><Link className="btn" to="/import?kind=bills">Import Excel</Link><Link className="btn primary" to="/bills/new"><Icon name="plus" size={16} />New bill</Link></>}>
+    <FilterBar f={f} />
+    <Wait state={state}>{(all) => { const rows = all.filter(pick[show]); return <><Tally rows={rows} /><Table rows={rows} columns={cols} search placeholder="Find a bill, shop, area or doctor" searchText={(r) => [r.bill_no, date(r.bill_date), r.shop, r.code, r.area, r.city, r.doctors].join(' ')} sort={{ key: 'bill_date', desc: true }}
       tools={<select aria-label="Show" style={{ width: 'auto' }} value={show} onChange={(e) => setShow(e.target.value)}><option value="all">All bills</option><option value="review">With lines to decide</option><option value="none">With lines without a doctor</option></select>}
-      empty={<Empty title={show === 'all' ? 'No bills in this period' : 'No bills like that in this period'} action={show === 'all' && <div className="actions"><Link className="btn primary" to="/bills/new">Type in a bill</Link><Link className="btn" to="/import?kind=bills">Import from Excel</Link></div>}>Change the period at the top to see older bills.</Empty>} />}</Wait>
+      empty={<Empty title={show === 'all' && !f.active.length ? 'No bills in this period' : 'No bills like that in this period'} action={f.active.length ? <Button onClick={f.clear}>Clear the filters</Button> : show === 'all' && <div className="actions"><Link className="btn primary" to="/bills/new">Type in a bill</Link><Link className="btn" to="/import?kind=bills">Import from Excel</Link></div>}>Change the period at the top to see older bills.</Empty>} /></>; }}</Wait>
   </Page>;
+}
+
+/** What the bills on show add up to. */
+function Tally({ rows }) {
+  if (!rows.length) return null;
+  const sum = (list) => list.reduce((t, r) => t + r.total, 0);
+  const returns = rows.filter((r) => r.total < 0);
+  return <p className="tally"><b>{rupees(sum(rows))}</b> in {count(rows.length, 'bill')} to {count(new Set(rows.map((r) => r.shop_id)).size, 'shop')}{returns.length > 0 && returns.length < rows.length && <span className="sub">, after {rupees(-sum(returns))} of returns</span>}</p>;
 }
 
 export function BillPage() {
@@ -32,14 +42,14 @@ export function BillPage() {
     if (!(await ask({ title: `Delete bill ${b.bill_no}?`, body: 'The bill and its doctor credits are removed. This can’t be undone.', action: 'Delete bill', danger: true }))) return;
     try { await del(`/bills/${b.id}`); toast('Bill deleted.'); go('/bills'); } catch (e) { toast(e.message, 'bad'); }
   };
-  return <Wait state={state}>{(b) => <Page title={`Bill ${b.bill_no}`} back={['/bills', 'Bills']} sub={<><Link to={`/shops/${b.shop_id}`}>{b.shop}</Link>{b.area && ` · ${b.area}`} · {date(b.bill_date)}{b.filename && ` · imported from ${b.filename}`}</>}
+  return <Wait state={state}>{(b) => <Page title={`Bill ${b.bill_no}`} back={['/bills', 'Bills']} sub={<><Link to={`/shops/${b.shop_id}`}>{b.shop}</Link>{[address(b), b.shop_code && `Code ${b.shop_code}`].filter(Boolean).map((x) => ` · ${x}`)} · {date(b.bill_date)}{b.filename && ` · imported from ${b.filename}`}</>}
     actions={<><Button kind="ghost" icon="trash" aria-label="Delete bill" onClick={() => remove(b)} /><Link className="btn" to={`/bills/${b.id}/edit`}>Edit bill</Link></>}>
     <Figures items={[['Amount', paise(b.total)], ['Medicines', number(b.lines.length)], ['Traced', number(b.lines.filter((l) => l.status === 'matched').length), 'lines with a doctor']]} />
     <Section title="Medicines and doctors">
       <div className="scroll"><table>
         <thead><tr><th>Medicine</th><th className="num">Qty</th><th className="num hide">Rate</th><th className="num">Amount</th><th>Prescribed by</th><th><span className="sr">Change</span></th></tr></thead>
         <tbody>{b.lines.map((l) => <tr key={l.id}>
-          <td><Link to={`/medicines/${l.medicine_id}`}>{l.medicine}</Link><small>{[l.batch && `Batch ${l.batch}`, l.expiry && `Exp ${l.expiry}`, l.free && `${number(l.free)} free`, l.discount_pct && `${l.discount_pct}% off`, `GST ${l.gst_pct}%`].filter(Boolean).join(' · ')}</small></td>
+          <td><Link to={`/medicines/${l.medicine_id}`}>{l.medicine}</Link><small>{[l.batch && `Batch ${l.batch}`, l.expiry && `Exp ${l.expiry}`, l.free && `${number(l.free)} free`, l.scheme && `Scheme ${l.scheme}`, l.discount_pct && `${l.discount_pct}% off`, l.net_rate && `Net rate ${paise(l.net_rate)}`, l.gst_pct ? `GST ${l.gst_pct}%` : null, l.mrp && `MRP ${paise(l.mrp)}`].filter(Boolean).join(' · ')}</small></td>
           <td className="num">{number(l.qty)}</td><td className="num hide">{paise(l.rate)}</td><td className="num">{paise(l.amount)}</td>
           <td>{l.credits.length ? l.credits.map((c) => <div key={c.doctor_id}><Link to={`/doctors/${c.doctor_id}`}>{c.name}</Link>{c.qty !== l.qty && ` · ${number(c.qty)}`}</div>) : <Status status={l.status} />}
             <small>{l.status === 'matched' ? { auto: 'Matched by the assignments', rule: 'By your rule for this shop', bill: 'Written on the bill', manual: 'Chosen by you' }[l.credits[0]?.source] : l.status === 'counter' ? 'No doctor gets this line' : REASONS[l.reason]}</small></td>
@@ -96,7 +106,7 @@ export function Settle({ line, onClose }) {
 }
 
 /* ---------- typing a bill in ---------- */
-const blankLine = () => ({ key: Math.random(), medicine_id: '', qty: '', free: '', rate: '', discount_pct: '', gst_pct: '', mrp: '', batch: '', expiry: '', doctor_id: '' });
+const blankLine = () => ({ key: Math.random(), medicine_id: '', qty: '', free: '', rate: '', discount_pct: '', gst_pct: '', mrp: '', batch: '', expiry: '', scheme: '', doctor_id: '' });
 
 export function BillForm() {
   const { id } = useParams();
@@ -112,14 +122,15 @@ function Form({ bill, o, shop }) {
   const go = useNavigate();
   const [form, set] = useState(() => (bill ? { bill_no: bill.bill_no, bill_date: bill.bill_date, shop_id: bill.shop_id, notes: bill.notes ?? '' } : { bill_no: '', bill_date: me.today, shop_id: shop ?? '', notes: '' }));
   const [lines, setLines] = useState(() => (bill ? bill.lines.map((l) => ({ ...l, key: l.id, doctor_id: '' })) : [blankLine()]));
-  const [more, setMore] = useState(() => !!bill?.lines.some((l) => l.batch || l.expiry));
+  const [more, setMore] = useState(() => !!bill?.lines.some((l) => l.batch || l.expiry || l.scheme));
+  const saved = useMemo(() => new Map((bill?.lines ?? []).map((l) => [l.id, l])), [bill]);
   const [extra, setExtra] = useState({ shops: [], medicines: [] });
   const shops = useMemo(() => [...o.shops, ...extra.shops], [o.shops, extra.shops]);
   const meds = useMemo(() => [...o.medicines, ...extra.medicines], [o.medicines, extra.medicines]);
   const [busy, run] = useAction();
   const setLine = (i, patch) => setLines((all) => all.map((l, n) => (n === i ? { ...l, ...patch } : l)));
   const chooseMedicine = (i, mid, m) => setLine(i, { medicine_id: mid, rate: m?.rate ?? '', gst_pct: m?.gst_pct ?? 5, mrp: m?.mrp ?? '' });
-  const amount = (l) => lineAmount({ qty: Number(l.qty) || 0, rate: Number(l.rate) || 0, discount_pct: Number(l.discount_pct) || 0, gst_pct: Number(l.gst_pct) || 0 });
+  const amount = (l) => editedAmount({ ...l, qty: Number(l.qty) || 0, rate: Number(l.rate) || 0, discount_pct: Number(l.discount_pct) || 0, gst_pct: Number(l.gst_pct) || 0 }, saved.get(l.id));
   const total = lines.reduce((t, l) => t + amount(l), 0);
   const addMedicine = async (name) => { const m = await post('/medicines', { name, gst_pct: 5 }, { quiet: true }); setExtra((x) => ({ ...x, medicines: [...x.medicines, m] })); toast(`Added ${name} to your medicines. Fill in its rate below.`); return m; };
   const addShop = async (name) => { const s = await post('/shops', { name }, { quiet: true }); setExtra((x) => ({ ...x, shops: [...x.shops, s] })); return s; };
@@ -138,7 +149,7 @@ function Form({ bill, o, shop }) {
         <Field label="Bill number"><Input form={form} set={set} name="bill_no" required /></Field>
         <Field label="Bill date"><Input form={form} set={set} name="bill_date" type="date" required /></Field>
       </div>
-      <Section title="Medicines" actions={<label className="check"><input type="checkbox" checked={more} onChange={(e) => setMore(e.target.checked)} />Batch, expiry, MRP and doctor</label>}>
+      <Section title="Medicines" actions={<label className="check"><input type="checkbox" checked={more} onChange={(e) => setMore(e.target.checked)} />Scheme, batch, expiry, MRP and doctor</label>}>
         <div className="lines">{lines.map((l, i) => <div key={l.key} className="billline">
           <Field label={`Medicine ${i + 1}`}><Picker options={meds} value={l.medicine_id} onPick={(mid, m) => chooseMedicine(i, mid, m)} onCreate={addMedicine} placeholder="Type to find" /></Field>
           <Field label="Qty"><input type="number" step="any" inputMode="decimal" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></Field>
@@ -149,6 +160,7 @@ function Form({ bill, o, shop }) {
           <div className="amt" aria-live="polite">{paise(amount(l))}</div>
           <button type="button" className="ghost" aria-label={`Remove medicine ${i + 1}`} disabled={lines.length === 1} onClick={() => setLines(lines.filter((_, n) => n !== i))} style={{ marginBottom: 4 }}><Icon name="trash" /></button>
           {more && <div className="extra">
+            <Field label="Scheme"><input value={l.scheme ?? ''} placeholder="9+1" onChange={(e) => setLine(i, { scheme: e.target.value })} /></Field>
             <Field label="Batch"><input value={l.batch ?? ''} onChange={(e) => setLine(i, { batch: e.target.value })} /></Field>
             <Field label="Expiry"><input value={l.expiry ?? ''} placeholder="MM/YY" onChange={(e) => setLine(i, { expiry: e.target.value })} /></Field>
             <Field label="MRP"><input type="number" min="0" step="any" value={l.mrp ?? ''} onChange={(e) => setLine(i, { mrp: e.target.value })} /></Field>

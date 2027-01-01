@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { del, download, patch, post, useApi } from '../api.js';
+import { address } from '../../shared/text.js';
 import { Columns } from '../charts.jsx';
+import { FilterBar, inPlace, useFilters } from '../filters.jsx';
 import { count, date, number, paise, percent, rupees } from '../format.js';
 import { Button, Empty, Field, Figures, Input, Modal, Page, Section, Status, Table, Wait, ask, toast, useAction, useApp, usePeriod } from '../ui.jsx';
 
 /* ---------- the add / edit form, shared by all four lists ---------- */
 const FORMS = {
   doctors: { one: 'doctor', fields: [['name', 'Name', { required: true, placeholder: 'Dr …' }], ['code', 'Code in billing software', { hint: 'Its prescriber code (P.CODE).' }], ['speciality', 'Speciality'], ['area', 'Area', { list: 'areas' }], ['phone', 'Phone', { type: 'tel' }], ['rep_id', 'Rep', { rep: true }], ['notes', 'Notes', { wide: true, area: true }]] },
-  shops: { one: 'shop', fields: [['name', 'Shop name', { required: true }], ['code', 'Code in billing software', { hint: 'Its account number (ACNO). Used to match bills even if the name is spelled differently.' }], ['area', 'Area', { list: 'areas' }], ['contact', 'Contact person'], ['phone', 'Phone', { type: 'tel' }], ['gstin', 'GSTIN'], ['opening_balance', 'Opening balance', { type: 'number', step: 'any', hint: 'What the shop owed before you started using this app.' }], ['notes', 'Notes', { wide: true, area: true }]] },
+  shops: { one: 'shop', fields: [['name', 'Shop name', { required: true }], ['code', 'Code in billing software', { hint: 'Its account number (ACNO). Used to match bills even if the name is spelled differently.' }], ['city', 'City', { list: 'cities' }], ['area', 'Area', { list: 'areas' }], ['contact', 'Contact person'], ['phone', 'Phone', { type: 'tel' }], ['gstin', 'GSTIN'], ['opening_balance', 'Opening balance', { type: 'number', step: 'any', hint: 'What the shop owed before you started using this app.' }], ['notes', 'Notes', { wide: true, area: true }]] },
   medicines: { one: 'medicine', fields: [['name', 'Medicine name', { required: true, wide: true, placeholder: 'Name, strength and pack, e.g. Novacef 200 Tab 10T' }], ['code', 'Code in billing software', { hint: 'Its item code (ITEMC).' }], ['company', 'Company'], ['category', 'Category'], ['mrp', 'MRP', { type: 'number', step: 'any', min: 0 }], ['rate', 'Your selling rate', { type: 'number', step: 'any', min: 0, hint: 'Before GST.' }], ['cost', 'Your cost', { type: 'number', step: 'any', min: 0 }], ['gst_pct', 'GST %', { type: 'number', step: 'any', min: 0, max: 100 }], ['rep_pct', 'Rep incentive %', { type: 'number', step: 'any', min: 0, max: 100, hint: 'Share of sales paid to the rep. Leave 0 if none.' }]] },
   reps: { one: 'rep', fields: [['name', 'Name', { required: true }], ['phone', 'Phone', { type: 'tel' }], ['area', 'Area'], ['notes', 'Notes', { wide: true, area: true }]] },
 };
@@ -16,10 +18,11 @@ const BLANK = { medicines: { gst_pct: 5, rep_pct: 0 }, shops: { opening_balance:
 
 export function EditRecord({ kind, record, onClose, onSaved }) {
   const { fields, one } = FORMS[kind];
-  const opts = useApi(kind === 'doctors' ? '/options' : null);
+  const opts = useApi(kind === 'doctors' || kind === 'shops' ? '/options' : null);
   const [form, set] = useState(record ?? BLANK[kind] ?? {});
   const [busy, run] = useAction();
   const areas = useMemo(() => [...new Set([...(opts.data?.doctors ?? []), ...(opts.data?.shops ?? [])].map((x) => x.area).filter(Boolean))].sort(), [opts.data]);
+  const cities = useMemo(() => [...new Set((opts.data?.shops ?? []).map((x) => x.city).filter(Boolean))].sort(), [opts.data]);
   const save = () => run(async () => {
     const body = Object.fromEntries(fields.map(([k]) => [k, form[k] ?? null]));
     if (record) body.active = form.active;
@@ -31,8 +34,9 @@ export function EditRecord({ kind, record, onClose, onSaved }) {
     <div className="form">{fields.map(([key, label, o = {}]) => <Field key={key} label={label} hint={o.hint} wide={o.wide}>
       {o.rep ? <select value={form.rep_id ?? ''} onChange={(e) => set({ ...form, rep_id: e.target.value })}><option value="">No rep</option>{opts.data?.reps.filter((r) => r.active || r.id === form.rep_id).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
         : o.area ? <textarea value={form[key] ?? ''} onChange={(e) => set({ ...form, [key]: e.target.value })} />
-          : <Input form={form} set={set} name={key} type={o.type ?? 'text'} step={o.step} min={o.min} max={o.max} required={o.required} placeholder={o.placeholder} list={o.list ? 'areas' : undefined} autoFocus={key === 'name' && !record} />}
+          : <Input form={form} set={set} name={key} type={o.type ?? 'text'} step={o.step} min={o.min} max={o.max} required={o.required} placeholder={o.placeholder} list={o.list} autoFocus={key === 'name' && !record} />}
     </Field>)}</div>
+    <datalist id="cities">{cities.map((a) => <option key={a} value={a} />)}</datalist>
     <datalist id="areas">{areas.map((a) => <option key={a} value={a} />)}</datalist>
     {record && <label className="check" style={{ marginTop: 16 }}><input type="checkbox" checked={!!form.active} onChange={(e) => set({ ...form, active: e.target.checked ? 1 : 0 })} /><span>Active<small>{kind === 'doctors' ? 'Making a doctor inactive stops their medicines and shops from today. Past sales stay.' : `Inactive ${one}s are hidden from lists you pick from. Past records stay.`}</small></span></label>}
   </Modal>;
@@ -68,12 +72,14 @@ export function Doctors() {
 export function Shops() {
   const state = useApi(`/shops${usePeriod()}`);
   const [editor, edit] = useEditor('shops');
+  const f = useFilters();
   const cols = [
-    { key: 'name', label: 'Shop', render: name('/shops') }, { key: 'area', label: 'Area', hide: true }, { key: 'doctors', label: 'Doctors', num: true, hide: true },
+    { key: 'name', label: 'Shop', render: name('/shops', (r) => r.code && `Code ${r.code}`) }, { key: 'area', label: 'Area', hide: true }, { key: 'city', label: 'City', hide: true }, { key: 'doctors', label: 'Doctors', num: true, hide: true },
     { key: 'bills', label: 'Bills', num: true, hide: true }, { key: 'amount', label: 'Billed', num: true, render: (r) => rupees(r.amount) }, { key: 'outstanding', label: 'Owes today', num: true, render: (r) => rupees(r.outstanding) }, { key: 'last', label: 'Last bill', hide: true, render: (r) => date(r.last) },
   ];
   return <Page title="Shops" actions={<><ExcelButtons kind="shops" /><Button kind="primary" icon="plus" onClick={() => edit('new')}>Add shop</Button></>}>
-    <Wait state={state}>{(rows) => <Table rows={rows} columns={cols} search placeholder="Find a shop or area" sort={{ key: 'amount', desc: true }} rowClass={off} empty={<Empty title="No shops yet" action={<Button kind="primary" onClick={() => edit('new')}>Add a shop</Button>} />} />}</Wait>
+    <FilterBar f={f} only={['city', 'area']} />
+    <Wait state={state}>{(rows) => <Table rows={rows.filter((r) => inPlace(r, f.values))} columns={cols} search placeholder="Find a shop, code or area" searchText={(r) => [r.name, r.code, r.area, r.city, r.contact, r.phone].join(' ')} sort={{ key: 'amount', desc: true }} rowClass={off} empty={f.active.length ? <Empty title="No shops there" action={<Button onClick={f.clear}>Clear the filters</Button>} /> : <Empty title="No shops yet" action={<Button kind="primary" onClick={() => edit('new')}>Add a shop</Button>} />} />}</Wait>
     {editor}
   </Page>;
 }
@@ -156,7 +162,7 @@ export function ShopPage() {
   const state = useApi(`/shops/${id}${usePeriod()}`);
   const [editor, edit] = useEditor('shops');
   const go = useNavigate();
-  return <Wait state={state}>{(d) => <Page title={d.shop.name} back={['/shops', 'Shops']} sub={[d.shop.area, d.shop.contact, d.shop.phone, d.shop.gstin && `GSTIN ${d.shop.gstin}`, !d.shop.active && 'Inactive'].filter(Boolean).join(' · ')}
+  return <Wait state={state}>{(d) => <Page title={d.shop.name} back={['/shops', 'Shops']} sub={[address(d.shop), d.shop.code && `Code ${d.shop.code}`, d.shop.contact, d.shop.phone, d.shop.gstin && `GSTIN ${d.shop.gstin}`, !d.shop.active && 'Inactive'].filter(Boolean).join(' · ')}
     actions={<><Button onClick={() => edit(d.shop)}>Edit details</Button><Button kind="ghost" icon="trash" aria-label="Delete shop" onClick={() => remove('shops', d.shop, () => go('/shops'))} /><Link className="btn" to={`/payments?shop=${id}`}>Record payment</Link><Link className="btn primary" to={`/bills/new?shop=${id}`}>New bill</Link></>}>
     <Figures items={[['Billed', rupees(d.bills.reduce((t, b) => t + b.total, 0)), count(d.bills.length, 'bill')], ['Received', rupees(d.payments.reduce((t, p) => t + (p.direction === 'in' ? p.amount : -p.amount), 0)), 'in this period'], ['Owes today', rupees(d.shop.outstanding), 'all bills less all payments', d.shop.outstanding > 0 ? 'red' : '']]} />
     <div className="two">
@@ -177,7 +183,7 @@ export function MedicinePage() {
     <Figures items={[['Billed', rupees(d.totals.amount), `${number(d.totals.qty)} units, ${number(d.totals.free)} free`], ['Traced to doctors', rupees(d.totals.credited), d.totals.amount ? `${percent((d.totals.credited / d.totals.amount) * 100)} of what was billed` : null], margin(m) != null ? ['Your margin', percent(margin(m)), 'rate less cost'] : null]} />
     <div className="two">
       <Section title="Doctors it is assigned to">{d.doctors.length ? <Table rows={d.doctors} columns={[{ key: 'name', label: 'Doctor', render: (r) => <><Link to={`/doctors/${r.id}`}>{r.name}</Link>{r.end_date && <small>Stopped {date(r.end_date)}</small>}</> }, { key: 'target_qty', label: 'Target / month', num: true, hide: true, render: (r) => number(r.target_qty) }, { key: 'qty', label: 'Qty', num: true, render: (r) => number(r.qty) }, { key: 'amount', label: 'Sales', num: true, render: (r) => rupees(r.amount) }]} /> : <Empty title="Not assigned to any doctor" action={<Link className="btn" to="/assign">Assign it</Link>} />}</Section>
-      <Section title="Shops that bought it"><Table rows={d.shops} columns={[{ key: 'name', label: 'Shop', render: (r) => <Link to={`/shops/${r.id}`}>{r.name}</Link> }, { key: 'qty', label: 'Qty', num: true, render: (r) => <>{number(r.qty)}{r.credited < r.qty && <small>{number(r.credited)} traced</small>}</> }, { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }]} empty={<Empty title="No bills in this period" />} /></Section>
+      <Section title="Shops that bought it"><Table rows={d.shops} columns={[{ key: 'name', label: 'Shop', render: (r) => <><Link to={`/shops/${r.id}`}>{r.name}</Link>{address(r) && <small>{address(r)}</small>}</> }, { key: 'qty', label: 'Qty', num: true, render: (r) => <>{number(r.qty)}{r.credited < r.qty && <small>{number(r.credited)} traced</small>}</> }, { key: 'amount', label: 'Amount', num: true, render: (r) => rupees(r.amount) }]} empty={<Empty title="No bills in this period" />} /></Section>
     </div>
     {editor}
   </Page>; }}</Wait>;

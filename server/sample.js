@@ -1,4 +1,4 @@
-import { nameKey } from '../shared/text.js';
+import { lineAmount, nameKey, round2 } from '../shared/text.js';
 import { insert, now, today } from './db.js';
 import { rematch } from './rematch.js';
 
@@ -22,9 +22,9 @@ const DOCTORS = [
   ['Dr Deepak Arora (demo)', 'Chest physician', 'North Colony', 1],
 ];
 const SHOPS = [
-  ['Demo Medical Hall', 'Station Road'], ['Sunrise Medicos (demo)', 'Station Road'], ['Lifeline Drug House (demo)', 'Market Square'], ['Green Cross Pharmacy (demo)', 'Market Square'],
-  ['Care Plus Chemist (demo)', 'Lake View'], ['Wellness Medicals (demo)', 'Lake View'], ['City Health Store (demo)', 'College Road'], ['Trust Pharma (demo)', 'College Road'],
-  ['Morning Star Medical (demo)', 'North Colony'], ['Big Bazaar Medical Agency (demo)', 'Station Road'], ['Roadside Medicose (demo)', 'Ring Road'],
+  ['Demo Medical Hall', 'Station Road', 'Demo Town'], ['Sunrise Medicos (demo)', 'Station Road', 'Demo Town'], ['Lifeline Drug House (demo)', 'Market Square', 'Demo Town'], ['Green Cross Pharmacy (demo)', 'Market Square', 'Demo Town'],
+  ['Care Plus Chemist (demo)', 'Lake View', 'Sample City'], ['Wellness Medicals (demo)', 'Lake View', 'Sample City'], ['City Health Store (demo)', 'College Road', 'Demo Town'], ['Trust Pharma (demo)', 'College Road', 'Demo Town'],
+  ['Morning Star Medical (demo)', 'North Colony', 'Sample City'], ['Big Bazaar Medical Agency (demo)', 'Station Road', 'Demo Town'], ['Roadside Medicose (demo)', 'Ring Road', 'Demo Town'],
 ];
 // Doctor → medicines (by short name) and shops (by index). Shop 9 is a big shop several doctors use, so some of its bills need a decision.
 const ASSIGNED = [
@@ -47,7 +47,7 @@ export async function loadSample(db) {
   const stmts = [
     ...REPS.map((name, i) => insert('reps', { ...base('rep', i, name), area: 'Demo town' })),
     ...DOCTORS.map(([name, speciality, area, rep], i) => insert('doctors', { ...base('doc', i, name), speciality, area, rep_id: id('rep', rep) })),
-    ...SHOPS.map(([name, area], i) => insert('shops', { ...base('shp', i, name), area })),
+    ...SHOPS.map(([name, area, city], i) => insert('shops', { ...base('shp', i, name), area, city, code: String(501 + i) })),
     ...MEDICINES.map(([name, mrp, rate], i) => insert('medicines', { ...base('med', i, name), company: 'Demo Pharma', mrp, rate, gst_pct: 5 })),
     ...ASSIGNED.flatMap(([d, meds]) => meds.map((m) => insert('doctor_medicines', { doctor_id: id('doc', d), medicine_id: id('med', med(m)), target_qty: TARGET[m] ?? 20, start_date: m === 'NEURO' ? today() : null }))),
     ...ASSIGNED.flatMap(([d, , shops]) => shops.map((s) => insert('doctor_shops', { doctor_id: id('doc', d), shop_id: id('shp', s) }))),
@@ -69,9 +69,10 @@ export async function loadSample(db) {
     const lines = [...items].map((m, pos) => {
       const qty = pick([5, 10, 10, 20, 20, 30]);
       const [, mrp, rate] = MEDICINES[m];
-      const amount = Math.round(qty * rate * 100) / 100; // as on the billing export: the taxable value
+      const scheme = qty >= 30 ? '5+1' : qty >= 20 ? '9+1' : null, discount_pct = qty >= 20 ? 5 : 0;
+      const amount = lineAmount({ qty, rate, scheme, discount_pct }); // as on the billing export: the taxable value
       total += amount;
-      return insert('bill_lines', { id: id('lin', `${n}x${pos}`), bill_id: id('bil', n), medicine_id: id('med', m), pos, batch: `D${2600 + m}`, expiry: '06/28', qty, free: qty >= 20 ? Math.floor(qty / 10) : 0, mrp, rate, discount_pct: 0, gst_pct: 0, amount });
+      return insert('bill_lines', { id: id('lin', `${n}x${pos}`), bill_id: id('bil', n), medicine_id: id('med', m), pos, batch: `D${2600 + m}`, expiry: '06/28', qty, free: 0, scheme, mrp, rate, discount_pct, net_rate: round2(amount / qty), gst_pct: 0, amount });
     });
     total = Math.round(total * 100) / 100;
     stmts.push(insert('bills', { id: id('bil', n), bill_no: String(17000 + n * 7), bill_date: date, shop_id: id('shp', s), total, created_at: at }), ...lines);

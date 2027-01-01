@@ -80,8 +80,9 @@ export default function Guide() {
 
       <H id="reports">Reports and backup</H>
       <ul>
-        <li><Link to="/reports">Reports</Link>: doctor-wise, doctor + medicine + shop, assigned against sold (with targets), medicine-wise, shop-wise, rep-wise, area-wise and every bill line. Each downloads as Excel.</li>
+        <li><Link to="/reports">Reports</Link>: doctor-wise, doctor + medicine + shop, assigned against sold (with targets), medicine-wise, shop-wise, rep-wise, area-wise, city-wise, scheme-wise and every bill line. Each downloads as Excel.</li>
         <li>The period at the top of every page (this month, last month, this year April–March, or your own dates) applies everywhere.</li>
+        <li><b>Filters:</b> on <Link to="/bills">Bills</Link> and Reports, narrow by shop, city or area. <b>More filters</b> adds medicine, scheme, and sales or returns. The Excel download has only what the filters show.</li>
         {me.user.role === 'owner' && !me.demo && <li><b>Backup:</b> <Link to="/settings">Settings</Link> → Download backup gives one Excel file with everything, in the import formats.</li>}
         <li><b>People:</b> the owner can add staff in Settings. Staff can import, add bills and assign; only an owner can delete, undo imports and manage people.</li>
       </ul>
@@ -89,7 +90,10 @@ export default function Guide() {
       <H id="know">Good to know</H>
       <ul>
         <li><b>Amounts</b> are taken from the sheet as they are (the taxable value). Typed bills use rate, discount and GST.</li>
-        <li><b>Returns</b> (bill type SR or CN) count as negative quantity and amount.</li>
+        <li><b>Returns</b> (bill type SR or CN, or a minus amount) count as negative quantity and amount. They are saved as SR- and the bill number.</li>
+        <li><b>City and area</b> come from the bill. An address you typed in yourself is kept.</li>
+        <li><b>Two shops with one name</b> are kept apart when their account numbers differ. The second has its number after its name.</li>
+        <li><b>Total check:</b> before importing, the rows are compared with the total printed at the bottom of the sheet.</li>
         <li><b>Names:</b> “R.K. Medical” and “R K MEDICAL” are the same shop; “DEMOLIV 300MG TAB” and “DEMOLIV 300MG TAB 10T” are the same medicine (different strengths never match). A doctor written as “NAME      SELF” is read as NAME.</li>
         <li><b>Codes</b> from the billing software (shop ACNO, item ITEMC, prescriber P.CODE) are saved and matched first, so spelling changes don’t create duplicates.</li>
         <li><b>Undo:</b> a bills import can be undone from Import Excel → Earlier imports.</li>

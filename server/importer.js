@@ -31,8 +31,9 @@ function lookalikes(newNames, existing) {
  * Looks names up, and queues an INSERT the first time an unknown one is needed.
  * With a code from the billing software, the code is tried first, so a renamed shop still matches;
  * a record found by name that has no code yet is given this one.
+ * With `codesDiffer`, the same name under two codes is two records (two shops can share a name); the second carries its code in its name.
  */
-function registry(table, prefix, rows, stmts, { packs = false } = {}) {
+function registry(table, prefix, rows, stmts, { packs = false, codesDiffer = false } = {}) {
   const byKey = new Map(rows.map((r) => [r.name_key, r]));
   const byCode = new Map(rows.filter((r) => r.code).map((r) => [String(r.code), r]));
   // Medicines also match without their pack size, but only when that leaves exactly one medicine.
@@ -40,15 +41,22 @@ function registry(table, prefix, rows, stmts, { packs = false } = {}) {
   const remember = (r) => { if (packs) { const k = baseKey(r.name); byBase.set(k, byBase.has(k) && byBase.get(k) !== r ? null : r); } };
   rows.forEach(remember);
   const added = [];
-  const find = (name, code) => (code != null && code !== '' && byCode.get(String(code))) || byKey.get(nameKey(name)) || (packs && byBase.get(baseKey(name))) || undefined;
+  const clash = (row, code) => codesDiffer && code != null && code !== '' && row?.code && String(row.code) !== String(code);
+  const find = (name, code) => {
+    const hit = (code != null && code !== '' && byCode.get(String(code))) || byKey.get(nameKey(name)) || (packs && byBase.get(baseKey(name))) || undefined;
+    return clash(hit, code) ? undefined : hit;
+  };
   return {
     added,
     find,
+    /** Another record that has exactly this name, if the one in use isn't it. */
+    namesake: (name, row) => { const other = byKey.get(nameKey(name)); return other && other !== row ? other : null; },
     ensure(name, extra = {}, code = null) {
       code = code == null || code === '' ? null : String(code);
       let row = find(name, code);
       if (!row) {
-        row = { id: newId(prefix), name: cleanName(name), name_key: nameKey(name), created_at: now(), ...extra, ...(code ? { code } : {}) };
+        const label = byKey.has(nameKey(name)) ? `${cleanName(name)} [${code}]` : cleanName(name);
+        row = { id: newId(prefix), name: label, name_key: nameKey(label), created_at: now(), ...extra, ...(code ? { code } : {}) };
         byKey.set(row.name_key, row);
         remember(row);
         added.push(row.name);
@@ -103,15 +111,19 @@ export async function runImport(db, { kind, records, filename, options = {}, dry
 
 async function importBills(db, records, { createMissing = true, duplicates = 'skip', learn = false }, importId, stmts) {
   const [shopRows, medRows, doctorRows, billRows] = await Promise.all([
-    db.all('SELECT id, name, name_key, code FROM shops'), db.all('SELECT id, name, name_key, code, rate, gst_pct, mrp FROM medicines'),
-    db.all('SELECT id, name, name_key, code FROM doctors'), db.all('SELECT id, bill_no, shop_id FROM bills'),
+    db.all('SELECT id, name, name_key, code, city, area FROM shops'), db.all('SELECT id, name, name_key, code, rate, gst_pct, mrp, company_code FROM medicines'),
+    db.all('SELECT id, name, name_key, code FROM doctors'), db.all('SELECT id, bill_no, bill_date, shop_id FROM bills'),
   ]);
   const taught = []; // [doctor, medicine, shop] for each line the sheet names a doctor on
-  const shops = registry('shops', 'shp', shopRows, stmts);
+  const shops = registry('shops', 'shp', shopRows, stmts, { codesDiffer: true });
   const meds = registry('medicines', 'med', medRows, stmts, { packs: true });
   const doctors = registry('doctors', 'doc', doctorRows, []);
   const billKey = (no, shopId) => `${String(no).trim().toUpperCase()}|${shopId}`;
-  const existing = new Map(billRows.map((b) => [billKey(b.bill_no, b.shop_id), b.id]));
+  const existing = new Map(billRows.map((b) => [billKey(b.bill_no, b.shop_id), b]));
+  const knownShops = new Set(shopRows.map((s) => s.id));
+  const addressed = new Map(); // shops already on file whose city or area the sheet fills in
+  const split = new Map(); // shops that share a name with another but have their own code
+  const moved = []; // bills saved under the namesake before the two were told apart
 
   const unknown = { shops: new Set(), medicines: new Set(), doctors: new Set() };
   const bills = new Map();
@@ -120,18 +132,31 @@ async function importBills(db, records, { createMissing = true, duplicates = 'sk
     if (!shops.find(r.shop, r.shop_code)) unknown.shops.add(cleanName(r.shop));
     if (!meds.find(r.medicine, r.medicine_code)) unknown.medicines.add(cleanName(r.medicine));
     if (!createMissing && (!shops.find(r.shop, r.shop_code) || !meds.find(r.medicine, r.medicine_code))) { skippedRows++; continue; }
-    const shop = shops.ensure(r.shop, { area: r.area ?? null }, r.shop_code);
-    const med = meds.ensure(r.medicine, { company: r.company ?? null, mrp: r.mrp ?? null, rate: r.rate ?? null, gst_pct: r.gst_pct ?? 5 }, r.medicine_code);
+    const shop = shops.ensure(r.shop, { city: r.city ?? null, area: r.area ?? null }, r.shop_code);
+    fillAddress(shop, r, knownShops.has(shop.id) ? addressed : null, stmts);
+    const namesake = shops.namesake(r.shop, shop);
+    if (namesake && !knownShops.has(shop.id)) split.set(shop.id, { name: cleanName(r.shop), codes: [namesake.code, shop.code], as: shop.name });
+    const med = meds.ensure(r.medicine, { company: r.company ?? null, company_code: r.company_code ?? null, mrp: r.mrp ?? null, rate: r.rate ?? null, gst_pct: r.gst_pct ?? 5 }, r.medicine_code);
+    if (filled(r.company_code) && !med.company_code) { med.company_code = r.company_code; stmts.push(update('medicines', med.id, { company_code: r.company_code })); }
     const key = billKey(r.bill_no, shop.id);
-    if (!bills.has(key)) bills.set(key, { id: newId('bil'), bill_no: String(r.bill_no).trim(), bill_date: r.bill_date, shop_id: shop.id, lines: [], old: existing.get(key) });
+    if (!bills.has(key)) {
+      let old = existing.get(key);
+      if (!old && namesake) {
+        const theirs = existing.get(billKey(r.bill_no, namesake.id));
+        if (theirs?.bill_date === r.bill_date) { old = theirs; moved.push(theirs.id); stmts.push(update('bills', theirs.id, { shop_id: shop.id })); }
+      }
+      bills.set(key, { id: newId('bil'), bill_no: String(r.bill_no).trim(), bill_date: r.bill_date, shop_id: shop.id, lines: [], old: old?.id });
+    }
     const bill = bills.get(key);
     const rate = r.rate ?? med.rate ?? null;
-    const gst = r.gst_pct ?? med.gst_pct ?? 0;
+    // A taxable value is before GST. Without a GST column the line is kept at 0%, so that editing it doesn't add tax the sheet never had.
+    const beforeGst = r.gst_pct == null && r.taxable != null && (r.amount == null || round2(r.taxable) === r.amount);
+    const gst = beforeGst ? 0 : r.gst_pct ?? med.gst_pct ?? 0;
     const line = {
       id: newId('lin'), bill_id: bill.id, medicine_id: med.id, pos: bill.lines.length, batch: r.batch, expiry: r.expiry, qty: r.qty, free: r.free ?? 0,
-      mrp: r.mrp ?? med.mrp ?? null, rate, discount_pct: r.discount_pct ?? 0, gst_pct: gst,
+      mrp: r.mrp ?? med.mrp ?? null, rate, discount_pct: r.discount_pct ?? 0, gst_pct: gst, scheme: r.scheme ?? null, net_rate: r.net_rate ?? null,
       // The sheet's amount, else its taxable value, else quantity × rate.
-      amount: r.amount ?? r.taxable ?? lineAmount({ qty: r.qty, rate, discount_pct: r.discount_pct, gst_pct: gst }), status: 'none', reason: null, locked: 0,
+      amount: r.amount ?? r.taxable ?? lineAmount({ qty: r.qty, rate, discount_pct: r.discount_pct, gst_pct: gst, scheme: r.scheme, free: r.free }), status: 'none', reason: null, locked: 0,
     };
     let credit = null;
     if (filled(r.doctor)) {
@@ -144,8 +169,9 @@ async function importBills(db, records, { createMissing = true, duplicates = 'sk
   }
 
   let added = 0, updated = 0, skipped = 0, lines = 0, total = 0;
+  const known = [];
   for (const bill of bills.values()) {
-    if (bill.old && duplicates === 'skip') { skipped++; continue; }
+    if (bill.old && duplicates === 'skip') { skipped++; known.push(bill); continue; }
     if (bill.old) { updated++; stmts.push(...deleteBills('b.id=?', [bill.old])); } else added++;
     const sum = round2(bill.lines.reduce((t, l) => t + l.line.amount, 0));
     total += sum;
@@ -154,14 +180,50 @@ async function importBills(db, records, { createMissing = true, duplicates = 'sk
     for (const { line, credit } of bill.lines) { stmts.push(insert('bill_lines', line)); if (credit) stmts.push(credit); }
   }
   const dates = [...bills.values()].map((b) => b.bill_date).sort();
+  const detailed = await fillDetails(db, known, stmts);
   const learned = learn ? await learnFrom(db, taught, stmts) : null;
+  const returned = [...bills.values()].filter((b) => !(b.old && duplicates === 'skip')).flatMap((b) => b.lines).filter((l) => l.line.qty < 0);
   return {
-    learned, scope: learned?.scope,
+    learned, scope: learned || moved.length ? { ...learned?.scope, billIds: moved } : undefined,
+    addressed: addressed.size, detailed, split: [...split.values()], returns: returned.length, returnsTotal: round2(returned.reduce((t, l) => t + l.line.amount, 0)),
     added, updated, skipped, skippedRows, lines, total: round2(total), alreadyThere: [...bills.values()].filter((b) => b.old).length,
     from: dates[0] ?? null, to: dates.at(-1) ?? null,
-    newShops: [...unknown.shops], newMedicines: [...unknown.medicines], unknownDoctors: [...unknown.doctors],
-    similar: [...lookalikes([...unknown.shops], shopRows), ...lookalikes([...unknown.medicines], medRows)],
+    newShops: createMissing ? shops.added : [...unknown.shops], newMedicines: [...unknown.medicines], unknownDoctors: [...unknown.doctors],
+    similar: [...lookalikes(createMissing ? shops.added : [...unknown.shops], shopRows), ...lookalikes([...unknown.medicines], medRows)],
   };
+}
+
+/**
+ * Gives a shop the city and area written on the bill where it has none. An address typed in by hand is kept.
+ * Sheets used to have only a city, which was saved as the area: that is replaced once the sheet has a real area.
+ */
+function fillAddress(shop, r, addressed, stmts) {
+  const change = {};
+  if (filled(r.city) && !filled(shop.city)) change.city = r.city;
+  if (filled(r.area) && (!filled(shop.area) || (change.city && nameKey(shop.area) === nameKey(r.city) && nameKey(r.area) !== nameKey(r.city)))) change.area = r.area;
+  if (!Object.keys(change).length) return;
+  Object.assign(shop, change);
+  stmts.push(update('shops', shop.id, change));
+  addressed?.set(shop.id, shop);
+}
+
+/** For bills already entered and skipped: adds the scheme, discount, net rate, batch and expiry they lack. Amounts and doctors stay as they are. */
+async function fillDetails(db, bills, stmts) {
+  if (!bills.length) return 0;
+  const saved = await db.all('SELECT id, bill_id, medicine_id, qty, batch, expiry, scheme, net_rate, discount_pct FROM bill_lines WHERE bill_id IN (SELECT value FROM json_each(?))', [JSON.stringify(bills.map((b) => b.old))]);
+  const byBill = new Map();
+  for (const l of saved) byBill.set(l.bill_id, [...(byBill.get(l.bill_id) ?? []), l]);
+  let n = 0;
+  for (const bill of bills) for (const { line } of bill.lines) {
+    const rest = byBill.get(bill.old) ?? [];
+    const same = rest.filter((l) => l.medicine_id === line.medicine_id && l.qty === line.qty);
+    const hit = same.find((l) => l.batch === line.batch) ?? same[0];
+    if (!hit) continue;
+    rest.splice(rest.indexOf(hit), 1);
+    const change = Object.fromEntries(['batch', 'expiry', 'scheme', 'net_rate', 'discount_pct'].filter((k) => !hit[k] && line[k]).map((k) => [k, line[k]]));
+    if (Object.keys(change).length) { n++; stmts.push(update('bill_lines', hit.id, change)); }
+  }
+  return n;
 }
 
 /**
